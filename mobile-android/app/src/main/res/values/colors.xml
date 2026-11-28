@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Southern College Institutional Palette -->
+    <color name="southern_navy">#0F2342</color>
+    <color name="southern_navy_dark">#09172C</color>
+    <color name="southern_navy_surface">#162E54</color>
+    <color name="southern_navy_border">#2B4978</color>
+    <color name="warm_alabaster">#F7F5F0</color>
+    <color name="warm_alabaster_dim">#C5D0E0</color>
+    <color name="burnished_brass">#A97C28</color>
+    <color name="burnished_brass_pressed">#8B641E</color>
+    <color name="status_emerald">#16794B</color>
+    <color name="status_crimson">#B92B2B</color>
+    <color name="pill_background">#0A1A33</color>
+</resources>

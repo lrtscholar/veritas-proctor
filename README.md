@@ -1,6 +1,19 @@
-# VeritasProctor v7.0 — Southern College MBA Edition
+# VeritasProctor v8.0 — Southern College MBA Edition
 
-An open-source, self-hostable **Neuro-Symbolic Edge-ONNX + Dual-Camera + Upper-Body Pose + Recorded Evidence Video + Deterministic Behavioral Forensics + Technique-Based Hardened Secure Browser + Institutional MBA Gradebook & FERPA Governance Platform** engineered from research papers (**CHEESE**, **AutoOEP**, **Yoder-Himes et al.**, **Haider 2025**, **Özseven 2026**, **CheatBench**) and **11 locally bundled Apache-2.0 / MIT AI models** (**zero AGPL-3.0 taint**) to reach full parity with — and supersede — **ProctorU (Meazure Learning), Honorlock, Proctorio, Respondus LockDown Browser + Monitor, Examity, ExamSoft, Mercer Mettl, Talview, ProctorExam, and Integrity Advocate** while cutting institutional TCO by **82%–98%**.
+An open-source, self-hostable **Neuro-Symbolic Edge-ONNX + Dual-Camera + Native Android Companion `.apk` & Installable Mobile PWA + Upper-Body Pose + Recorded Evidence Video + Deterministic Behavioral Forensics + Technique-Based Hardened Secure Browser + Institutional MBA Gradebook & FERPA Governance Platform** engineered from research papers (**CHEESE**, **AutoOEP**, **Yoder-Himes et al.**, **Haider 2025**, **Özseven 2026**, **CheatBench**) and **11 locally bundled Apache-2.0 / MIT AI models** (**zero AGPL-3.0 taint**) to reach full parity with — and supersede — **ProctorU (Meazure Learning), Honorlock, Proctorio, Respondus LockDown Browser + Monitor, Examity, ExamSoft, Mercer Mettl, Talview, ProctorExam, and Integrity Advocate** while cutting institutional TCO by **82%–98%**.
+
+---
+
+## Hybrid Multi-Channel App Distribution (Why Not Just a Single `.apk`?)
+
+High-stakes university exam proctoring spans Windows, macOS, Linux, ChromeOS, iOS, and Android — and Apple iOS prohibits sideloading `.apk` binaries. VeritasProctor ships **four complementary delivery channels** from a single server so institutions achieve 100% device coverage with zero single-platform lock-in:
+
+| Channel / Artifact | Target Platform | Endpoint / Source | Hardware & Security Capabilities |
+|---|---|---|---|
+| **Zero-Install Mobile PWA** | **iOS Safari & Android Chrome** (instant QR scan, no store approval) | `/companion`, `/manifest.webmanifest`, `/sw.js` | Offline-cached ONNX/MediaPipe models, rear peripheral room camera, WebRTC pop-in, `DeviceOrientationEvent` tilt guard, Wake Lock |
+| **Native Signed Android Companion `.apk`** (`118.2 KiB`, SDK 35) | **Android 8.0–15** (`edu.southerncollege.veritasproctor` v8.0.0) | `GET /api/downloads/companion.apk` (`mobile-android/dist/veritas-proctor-companion.apk`) | `FLAG_SECURE` screenshot/screen-recording block, `LockTask` screen pinning, `PowerManager.WakeLock`, hardware `SensorManager` gyro/accelerometer, ADB/emulator/external-display checks, `veritasproctor://companion` deep link, constant-time **HMAC-SHA256** attestation (`POST /api/downloads/verify-attestation`), JS bridge (`window.__VERITAS_ANDROID_COMPANION__`) |
+| **Browser Guard MV3 Extension** | **Chrome / Edge / Brave** (low-friction desktop exams) | `GET /api/downloads/extension.zip` (`extension/`) | Multi-tab/multi-window/extension inventory, clipboard & shortcut blocking, signed telemetry |
+| **Sentinel Secure Browser v7.0** | **Windows `.exe` / macOS `.dmg` / Linux `.AppImage`** (high-stakes MBA exams) | `GET /api/downloads/desktop-agent.zip` (`desktop-agent/`) + `.github/workflows/build-apps.yml` | Technique-based anti-overlay (`WDA_EXCLUDEFROMCAPTURE`, `kCGWindowSharingState == 0`), loopback HTTP LLM server probes, 53 process signatures, 13-port TCP scanner, embedded `0.02 ms` local Float32 decision engine, `@electron/fuses` hardening |
 
 ---
 
@@ -24,8 +37,9 @@ All **11** models are bundled locally and audited at boot via `GET /api/models/m
 
 ---
 
-## v7.0 Core Capabilities & Competitor-Superseding Innovations
+## v8.0 Core Capabilities & Competitor-Superseding Innovations
 
+- **Compiled & Signed Native Android Companion `.apk` (`mobile-android/`) + Installable Mobile PWA (`manifest.webmanifest`, `sw.js`):** Pure Android SDK 35 native wrapper (`MainActivity.java`, `HardwareSentinel.java`, `AttestationSigner.java`, `CompanionJsBridge.java`) compiled, `zipalign`ed, and v2+v3 RSA-2048 signed (`mobile-android/dist/veritas-proctor-companion.apk`, `118.2 KiB`) with offline reproducible build (`mobile-android/scripts/build-apk.sh`), plus an installable PWA for iOS/Android and automated multi-OS release builds (`.github/workflows/build-apps.yml` for `.apk`, `.zip`, `.AppImage`, `.exe`, `.dmg`, and `SHA256SUMS.txt`).
 - **Neuro-Symbolic 32-Feature Temporal ONNX + GDPR Art. 22 / EU AI Act Art. 5 Compliance:** Temperature-calibrated 30×32 TCN (`integrity_temporal_tcn_v7.onnx`, 100% val acc, `1.07e-7` float32 parity) fused with Özseven 2026 interpretable symbolic rules (`R1..R7`), emitting human-readable GDPR Art. 22 decision rationales while **permanently disabling emotion/stress recognition (EU AI Act Art. 5(1)(f))**.
 - **Technique-Based Hardened Sentinel Secure Browser v7.0 (`desktop-agent/`) + Chrome MV3 Extension (`extension/`):** Catches even **renamed** invisible AI overlays via Windows `WDA_EXCLUDEFROMCAPTURE` (`0x11`), macOS `kCGWindowSharingState == 0`, and click-through topmost/layered window scans; probes live loopback HTTP LLM servers (`/api/tags`, `/v1/models` on Ollama/LM Studio/llama.cpp/Jan/LocalAI); embeds a `0.02 ms` local Float32 neural + deterministic decision engine (`localDecisionEngine.js`); ships `@electron/fuses` hardening (`fuses.config.json`), startup anti-debug flags, 53 process signatures, 13-port TCP scanning, focus-steal & USB/HDMI hot-plug auditing, and Pre-Flight Kill-Gate.
 - **Arms & Upper-Body Visibility + One-Euro Smoothing + Real-Time Evidence Video (`visionEngine.js`, `videoRecorder.js`, `media.js`):** 33-point `PoseLandmarker` + `OneEuroFilter` (`93.1%` jitter attenuation) + `BodyPartVisibilityTracker` coaching/warning banners, browser `MediaRecorder` 30s pre-incident WebM ring buffer & full-session recording, **HTTP `206 Partial Content`** streaming, **FERPA Video Playback Access Audit Log (`media_access_logs`)**, and **Legal-Hold + Automated TTL Retention Governance (`retentionDaemon.js`)**.
@@ -39,11 +53,14 @@ All **11** models are bundled locally and audited at boot via `GET /api/models/m
 # Install dependencies (auto-stages ONNX & MediaPipe WASM on build/test)
 npm install
 
-# Build production React client & run all 81 automated tests (70 integration/stress + 11 real Chrome E2E)
+# Build production React client & run all 85 automated tests (73 integration/APK/stress + 12 real Chrome E2E)
 npm run build
 npm test
 
-# Start production server (HTTP + WS + built client on :3001)
+# Rebuild the signed Native Android Companion APK locally (requires JDK 21 + Android SDK 35)
+bash mobile-android/scripts/build-apk.sh
+
+# Start production server (HTTP + WS + built client + APK/PWA downloads on :3001)
 npm start
 
 # Production HTTPS deployment (required for external iOS/Android camera & gyroscope APIs)
@@ -67,3 +84,4 @@ npm start
 - [`docs/OPEN_SOURCE_AND_MODELS.md`](docs/OPEN_SOURCE_AND_MODELS.md) — Audit of 17 GitHub repositories, Hugging Face models/datasets, AGPL-3.0 & non-commercial weight traps, and edge architecture.
 - [`docs/USER_REVIEWS_AND_FEATURE_GAPS.md`](docs/USER_REVIEWS_AND_FEATURE_GAPS.md) — 2024–2026 real student/faculty/IT review synthesis (G2, Trustpilot, Reddit, EDUCAUSE), Top 15 competitor complaints & requested features, and pose/secure-browser/incident-clip academic research.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System specification, tensor contracts, SQLite schema, REST API, and WebSocket protocol.
+- [`mobile-android/README.md`](mobile-android/README.md) — Native Android Companion APK architecture, signing guide, hardware sentinel specs, and JS bridge contract.

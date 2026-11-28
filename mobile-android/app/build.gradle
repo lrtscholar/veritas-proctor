@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'edu.southerncollege.veritasproctor'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "edu.southerncollege.veritasproctor"
+        minSdk 26
+        targetSdk 35
+        versionCode 8
+        versionName "8.0.0"
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("VERITAS_ANDROID_KEYSTORE")
+            if (ksPath != null && !ksPath.isEmpty()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("VERITAS_ANDROID_KEYSTORE_PASSWORD") ?: "veritas-southern-college"
+                keyAlias System.getenv("VERITAS_ANDROID_KEY_ALIAS") ?: "veritas-companion"
+                keyPassword System.getenv("VERITAS_ANDROID_KEY_PASSWORD") ?: "veritas-southern-college"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (System.getenv("VERITAS_ANDROID_KEYSTORE")) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // Zero external Maven dependencies: compiles strictly against Android SDK 35 platform APIs.
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VeritasProctor Companion</string>
+    <string name="header_title">VeritasProctor Companion</string>
+    <string name="header_subtitle">Southern College MBA · Peripheral Sentinel v8.0</string>
+    <string name="hint_server_url">Server URL (e.g. https://proctor.southerncollege.edu)</string>
+    <string name="hint_pairing_code">6-CHAR CODE</string>
+    <string name="btn_connect">Connect</string>
+    <string name="btn_calibrate_gyro">Calibrate Gyro</string>
+    <string name="btn_pin_screen">Pin Screen</string>
+    <string name="btn_unpin_screen">Unpin Screen</string>
+    <string name="status_standby">STANDBY</string>
+    <string name="status_live">LIVE</string>
+    <string name="telemetry_initializing">FLAG_SECURE · Tilt 0.0° · Bat --% · LockTask OFF</string>
+</resources>

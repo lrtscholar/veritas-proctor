@@ -34,6 +34,222 @@ function angularDelta(a, b) {
   return diff > 180 ? 360 - diff : diff;
 }
 
+function parseBridgeJson(raw) {
+  if (raw == null) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function readNativeAndroidTelemetry(bridge) {
+  if (!bridge || (typeof bridge !== 'object' && typeof bridge !== 'function')) return null;
+  try {
+    let raw = null;
+    if (typeof bridge.getNativeTelemetryJson === 'function') {
+      raw = bridge.getNativeTelemetryJson();
+    } else if (typeof bridge.getTelemetryJson === 'function') {
+      raw = bridge.getTelemetryJson();
+    }
+    const parsed = parseBridgeJson(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detects whether the Mobile Companion is running inside the VeritasProctor
+ * Native Android Companion APK (`window.__VERITAS_ANDROID_COMPANION__`).
+ */
+export function detectAndroidCompanionBridge() {
+  if (typeof window === 'undefined') {
+    return {
+      available: false,
+      detected: false,
+      nativeAndroidApk: false,
+      bridge: null,
+      version: null,
+      flagSecureActive: false,
+      screenPinned: false,
+      displayCount: 1,
+      backgroundSwitchCount: 0,
+      multiWindowDetected: false,
+      telemetry: null,
+    };
+  }
+
+  const bridge = window.__VERITAS_ANDROID_COMPANION__;
+  if (!bridge || (typeof bridge !== 'object' && typeof bridge !== 'function')) {
+    return {
+      available: false,
+      detected: false,
+      nativeAndroidApk: false,
+      bridge: null,
+      version: null,
+      flagSecureActive: false,
+      screenPinned: false,
+      displayCount: 1,
+      backgroundSwitchCount: 0,
+      multiWindowDetected: false,
+      telemetry: null,
+    };
+  }
+
+  const telemetry = readNativeAndroidTelemetry(bridge);
+  let version = telemetry?.appVersion || telemetry?.agentVersion || telemetry?.version || null;
+  if (!version && typeof bridge.getVersion === 'function') {
+    try {
+      version = String(bridge.getVersion() || '') || null;
+    } catch {
+      version = null;
+    }
+  }
+  if (!version && typeof bridge.version === 'string') {
+    version = bridge.version;
+  }
+
+  const flagSecureActive =
+    telemetry?.flagSecureActive !== undefined
+      ? Boolean(telemetry.flagSecureActive)
+      : typeof bridge.isFlagSecureActive === 'function'
+      ? Boolean(bridge.isFlagSecureActive())
+      : true;
+
+  const screenPinned =
+    telemetry?.screenPinned !== undefined
+      ? Boolean(telemetry.screenPinned)
+      : telemetry?.lockTaskActive !== undefined
+      ? Boolean(telemetry.lockTaskActive)
+      : typeof bridge.isScreenPinned === 'function'
+      ? Boolean(bridge.isScreenPinned())
+      : false;
+
+  const displayCount = Math.max(1, Number(telemetry?.displayCount) || 1);
+  const backgroundSwitchCount = Math.max(0, Number(telemetry?.backgroundSwitchCount) || 0);
+  const multiWindowDetected = Boolean(
+    telemetry?.multiWindowDetected ?? telemetry?.inMultiWindowMode ?? false
+  );
+
+  return {
+    available: true,
+    detected: true,
+    nativeAndroidApk: true,
+    bridge,
+    version: version || '8.0.0',
+    flagSecureActive,
+    screenPinned,
+    displayCount,
+    backgroundSwitchCount,
+    multiWindowDetected,
+    telemetry,
+  };
+}
+
+/**
+ * Triggers Android LockTask / Screen Pinning via native APK bridge.
+ */
+export function requestNativeScreenPinning() {
+  const { available, bridge } = detectAndroidCompanionBridge();
+  if (!available || !bridge) {
+    return { supported: false, ok: false, screenPinned: false };
+  }
+  try {
+    let ok = false;
+    if (typeof bridge.requestScreenPinning === 'function') {
+      const res = bridge.requestScreenPinning();
+      ok = res === undefined ? true : Boolean(res);
+    } else if (typeof bridge.startLockTask === 'function') {
+      const res = bridge.startLockTask();
+      ok = res === undefined ? true : Boolean(res);
+    } else if (typeof bridge.requestLockTask === 'function') {
+      const res = bridge.requestLockTask();
+      ok = res === undefined ? true : Boolean(res);
+    }
+    const telemetry = readNativeAndroidTelemetry(bridge);
+    const screenPinned =
+      telemetry?.screenPinned !== undefined
+        ? Boolean(telemetry.screenPinned)
+        : telemetry?.lockTaskActive !== undefined
+        ? Boolean(telemetry.lockTaskActive)
+        : ok;
+    return { supported: true, ok, screenPinned };
+  } catch (err) {
+    return {
+      supported: true,
+      ok: false,
+      screenPinned: false,
+      error: err?.message || 'Unable to initiate Android LockTask screen pinning.',
+    };
+  }
+}
+
+/**
+ * Exits Android LockTask / Screen Pinning via native APK bridge.
+ */
+export function stopNativeScreenPinning() {
+  const { available, bridge } = detectAndroidCompanionBridge();
+  if (!available || !bridge) {
+    return { supported: false, ok: false, screenPinned: false };
+  }
+  try {
+    let ok = false;
+    if (typeof bridge.stopScreenPinning === 'function') {
+      const res = bridge.stopScreenPinning();
+      ok = res === undefined ? true : Boolean(res);
+    } else if (typeof bridge.stopLockTask === 'function') {
+      const res = bridge.stopLockTask();
+      ok = res === undefined ? true : Boolean(res);
+    }
+    const telemetry = readNativeAndroidTelemetry(bridge);
+    const screenPinned =
+      telemetry?.screenPinned !== undefined
+        ? Boolean(telemetry.screenPinned)
+        : false;
+    return { supported: true, ok, screenPinned };
+  } catch (err) {
+    return {
+      supported: true,
+      ok: false,
+      screenPinned: false,
+      error: err?.message || 'Unable to release Android LockTask screen pinning.',
+    };
+  }
+}
+
+/**
+ * Requests a cryptographically signed HMAC-SHA256 Android Companion attestation
+ * envelope from the native Android APK bridge.
+ */
+export function getSignedAndroidAttestation(sessionId = '', code = '') {
+  const { available, bridge } = detectAndroidCompanionBridge();
+  if (!available || !bridge) return null;
+  const sid = String(sessionId || '');
+  const pairingCode = String(code || '');
+  try {
+    let raw = null;
+    if (typeof bridge.getSignedAttestationJson === 'function') {
+      raw = bridge.getSignedAttestationJson(sid, pairingCode);
+    } else if (typeof bridge.getSignedAndroidAttestation === 'function') {
+      raw = bridge.getSignedAndroidAttestation(sid, pairingCode);
+    } else if (typeof bridge.getAttestationJson === 'function') {
+      raw = bridge.getAttestationJson(sid, pairingCode);
+    } else if (typeof bridge.signAttestation === 'function') {
+      raw = bridge.signAttestation(sid, pairingCode);
+    }
+    return parseBridgeJson(raw);
+  } catch {
+    return null;
+  }
+}
+
 export class CompanionMonitorEngine {
   constructor(options = {}) {
     this.tiltThresholdDeg = options.tiltThresholdDeg ?? 18;
@@ -91,6 +307,19 @@ export class CompanionMonitorEngine {
     this._videoTrackListeners = null;
     this._stoppingCameraManually = false;
 
+    // Native Android Companion APK Bridge state (v8.0)
+    const androidInfo = detectAndroidCompanionBridge();
+    this.androidBridge = androidInfo.bridge;
+    this.nativeAndroidApk = androidInfo.available;
+    this.androidAppVersion = androidInfo.version;
+    this.flagSecureActive = androidInfo.flagSecureActive;
+    this.screenPinned = androidInfo.screenPinned;
+    this.displayCount = androidInfo.displayCount;
+    this.backgroundSwitchCount = androidInfo.backgroundSwitchCount;
+    this.multiWindowDetected = androidInfo.multiWindowDetected;
+    this._nativeCalibrated = false;
+    this._lastKnownBgSwitchCount = androidInfo.backgroundSwitchCount;
+
     // Offscreen sampling buffers
     this._sampleCanvas = null;
     this._sampleCtx = null;
@@ -100,6 +329,172 @@ export class CompanionMonitorEngine {
     this._captureTimer = null;
     this._lastAlertAt = {};
     this._boundListeners = null;
+  }
+
+  _syncAndroidBridge() {
+    const info = detectAndroidCompanionBridge();
+    this.androidBridge = info.bridge;
+    this.nativeAndroidApk = info.available;
+    if (info.available) {
+      this.androidAppVersion = info.version || this.androidAppVersion || '8.0.0';
+    }
+    return info;
+  }
+
+  _pollNativeAndroidTelemetry({ emitAlerts = true } = {}) {
+    const info = this._syncAndroidBridge();
+    if (!info.available || !info.bridge) return null;
+
+    const native = readNativeAndroidTelemetry(info.bridge);
+    if (!native) return null;
+
+    // 1. Authoritative hardware SensorManager tilt delta (supports tiltDelta or HardwareSentinel's tiltDeltaDeg)
+    const rawTilt = native.tiltDelta ?? native.tiltDeltaDeg;
+    if (rawTilt != null && Number.isFinite(Number(rawTilt))) {
+      this.tiltDelta = Number(Number(rawTilt).toFixed(1));
+      if (this.tiltDelta > this.tiltThresholdDeg || native.phoneMoved === true) {
+        this.phoneMoved = true;
+        if (emitAlerts) {
+          this._emitAlert(
+            'companion_phone_moved',
+            'high',
+            0.97,
+            `Android hardware SensorManager detected companion phone tilt/pickup (Δ${this.tiltDelta}°).`,
+            { tiltDelta: this.tiltDelta, nativeAndroidApk: true }
+          );
+        }
+      } else {
+        this.phoneMoved = false;
+      }
+    }
+
+    // 2. Authoritative Android BatteryManager state
+    const rawBat = native.battery && typeof native.battery === 'object' ? native.battery : null;
+    const rawLevel = rawBat?.level ?? native.batteryLevel ?? native.batteryPct ?? null;
+    if (rawLevel != null && Number.isFinite(Number(rawLevel))) {
+      const numericLevel = Number(rawLevel);
+      const normalizedLevel =
+        numericLevel > 0 && numericLevel < 1
+          ? Math.round(clamp(numericLevel * 100, 0, 100))
+          : Math.round(clamp(numericLevel, 0, 100));
+      const charging = Boolean(rawBat?.charging ?? native.batteryCharging ?? native.charging ?? false);
+      const lowBatteryWarning =
+        rawBat?.lowBatteryWarning !== undefined
+          ? Boolean(rawBat.lowBatteryWarning)
+          : native.lowBatteryWarning !== undefined
+          ? Boolean(native.lowBatteryWarning)
+          : normalizedLevel < 20 && !charging;
+
+      this.battery = {
+        level: normalizedLevel,
+        charging,
+        lowBatteryWarning,
+        supported: true,
+      };
+
+      if (emitAlerts && lowBatteryWarning && !this._lowBatteryAlertEmitted) {
+        this._lowBatteryAlertEmitted = true;
+        this._emitAlert(
+          'companion_low_battery',
+          'medium',
+          1.0,
+          `Companion smartphone battery is low (${normalizedLevel}%, unplugged). Please plug in a charger to keep peripheral monitoring online.`,
+          { battery: { ...this.battery }, nativeAndroidApk: true, nonPunitiveWarning: true }
+        );
+      }
+    }
+
+    // 3. Hardware security flags, display count, LockTask & app-switch counters
+    if (native.flagSecureActive !== undefined) {
+      this.flagSecureActive = Boolean(native.flagSecureActive);
+    } else {
+      this.flagSecureActive = true;
+    }
+
+    if (native.screenPinned !== undefined || native.lockTaskActive !== undefined) {
+      this.screenPinned = Boolean(native.screenPinned ?? native.lockTaskActive);
+    }
+
+    if (native.displayCount != null && Number.isFinite(Number(native.displayCount))) {
+      this.displayCount = Math.max(1, Number(native.displayCount));
+    }
+
+    const prevBgCount = this._lastKnownBgSwitchCount;
+    if (native.backgroundSwitchCount != null && Number.isFinite(Number(native.backgroundSwitchCount))) {
+      this.backgroundSwitchCount = Math.max(
+        this.backgroundSwitchCount,
+        Math.max(0, Number(native.backgroundSwitchCount))
+      );
+    }
+    this._lastKnownBgSwitchCount = this.backgroundSwitchCount;
+
+    if (native.multiWindowDetected !== undefined || native.inMultiWindowMode !== undefined) {
+      this.multiWindowDetected = Boolean(native.multiWindowDetected ?? native.inMultiWindowMode);
+    }
+
+    if (native.calibrated !== undefined) {
+      this._nativeCalibrated = Boolean(native.calibrated);
+    }
+
+    if (emitAlerts && this.backgroundSwitchCount > prevBgCount) {
+      this.backgrounded = true;
+      this._emitAlert(
+        'companion_app_backgrounded',
+        'high',
+        1.0,
+        `Android Native Companion left foreground (background switch count: ${this.backgroundSwitchCount}).`,
+        {
+          nativeAndroidApk: true,
+          backgroundSwitchCount: this.backgroundSwitchCount,
+          displayCount: this.displayCount,
+          multiWindowDetected: this.multiWindowDetected,
+        }
+      );
+    }
+
+    if (emitAlerts && this.multiWindowDetected) {
+      this._emitAlert(
+        'companion_app_backgrounded',
+        'high',
+        1.0,
+        'Android Native Companion entered split-screen / multi-window mode during active examination.',
+        {
+          nativeAndroidApk: true,
+          reason: 'multi_window',
+          multiWindowDetected: true,
+          backgroundSwitchCount: this.backgroundSwitchCount,
+          displayCount: this.displayCount,
+        }
+      );
+    }
+
+    return native;
+  }
+
+  requestNativeScreenPinning() {
+    const res = requestNativeScreenPinning();
+    if (res.supported) {
+      this.screenPinned = Boolean(res.screenPinned);
+      if (this.running) {
+        this.captureAndEmitTelemetry();
+      }
+    }
+    return res;
+  }
+
+  stopNativeScreenPinning() {
+    const res = stopNativeScreenPinning();
+    if (res.supported) {
+      this.screenPinned = Boolean(res.screenPinned);
+      if (this.running) {
+        this.captureAndEmitTelemetry();
+      }
+    }
+    return res;
+  }
+
+  getSignedAndroidAttestation(sessionId = '', code = '') {
+    return getSignedAndroidAttestation(sessionId, code);
   }
 
   setSocket(socket) {
@@ -363,12 +758,21 @@ export class CompanionMonitorEngine {
     this._releaseCurrentStream();
   }
 
+  syncNativeAndroidState({ emitAlerts = false } = {}) {
+    return this._pollNativeAndroidTelemetry({ emitAlerts });
+  }
+
   /**
-   * Monitors smartphone battery via `navigator.getBattery()` (graceful no-op on
-   * Safari / unsupported browsers). Emits `companion_low_battery` once when
-   * unplugged battery drops below 20% and surfaces `battery` in all telemetry.
+   * Monitors smartphone battery via native Android BatteryManager (when inside APK)
+   * or `navigator.getBattery()` (graceful no-op on Safari / unsupported browsers).
+   * Emits `companion_low_battery` once when unplugged battery drops below 20%.
    */
   async initBatteryMonitor() {
+    this._pollNativeAndroidTelemetry({ emitAlerts: false });
+    if (this.nativeAndroidApk && this.battery?.supported) {
+      return { ...this.battery };
+    }
+
     if (typeof navigator === 'undefined' || typeof navigator.getBattery !== 'function') {
       this.battery = {
         level: null,
@@ -523,7 +927,21 @@ export class CompanionMonitorEngine {
     return this.objectDetectorReady;
   }
 
-  calibrateOrientation() {
+  calibrateBaseline() {
+    const info = this._syncAndroidBridge();
+    let nativeCalibrated = false;
+    if (info.available && info.bridge && typeof info.bridge.calibrateBaseline === 'function') {
+      try {
+        const res = info.bridge.calibrateBaseline();
+        nativeCalibrated = res === undefined ? true : Boolean(res);
+        this._nativeCalibrated = true;
+        this.tiltDelta = 0;
+        this.phoneMoved = false;
+      } catch {
+        nativeCalibrated = false;
+      }
+    }
+
     if (this.currentOrientation) {
       this.baselineOrientation = { ...this.currentOrientation };
       this.tiltDelta = 0;
@@ -532,7 +950,11 @@ export class CompanionMonitorEngine {
     }
     this.baselineOrientation = null;
     this._calibrationSamples = [];
-    return false;
+    return nativeCalibrated;
+  }
+
+  calibrateOrientation() {
+    return this.calibrateBaseline();
   }
 
   /**
@@ -643,17 +1065,104 @@ export class CompanionMonitorEngine {
       this.captureAndEmitTelemetry({ forceStatus: 'disconnected', skipFrame: true });
     };
 
+    const onAndroidTamper = (ev) => {
+      const detail = ev?.detail && typeof ev.detail === 'object' ? ev.detail : {};
+      const rawType = String(detail.eventType || detail.type || '').toLowerCase();
+      const reason = String(detail.reason || detail.type || detail.eventType || 'onUserLeaveHint');
+      const isMultiWindow =
+        rawType.includes('multi_window') ||
+        reason.toLowerCase().includes('multi') ||
+        reason.toLowerCase().includes('split') ||
+        Boolean(detail.multiWindowDetected || detail.inMultiWindowMode);
+
+      if (isMultiWindow) {
+        this.multiWindowDetected = true;
+      }
+      if (detail.displayCount != null && Number.isFinite(Number(detail.displayCount))) {
+        this.displayCount = Math.max(1, Number(detail.displayCount));
+      }
+      if (detail.tiltDeltaDeg != null && Number.isFinite(Number(detail.tiltDeltaDeg))) {
+        this.tiltDelta = Number(Number(detail.tiltDeltaDeg).toFixed(1));
+      }
+
+      // Handle non-backgrounding hardware sentinel push notifications without conflating them with app-switching
+      if (rawType === 'companion_low_battery') {
+        this._pollNativeAndroidTelemetry({ emitAlerts: false });
+        this._emitAlert(
+          'companion_low_battery',
+          'medium',
+          1.0,
+          detail.description || 'Android companion battery is low (<20%, unplugged).',
+          { nativeAndroidApk: true, battery: { ...this.battery }, detail }
+        );
+        this.captureAndEmitTelemetry({ skipFrame: true });
+        return;
+      }
+
+      if (rawType === 'companion_phone_moved') {
+        this.phoneMoved = true;
+        this._emitAlert(
+          'companion_phone_moved',
+          'high',
+          0.97,
+          detail.description || `Android hardware gyroscope detected phone movement (Δ${this.tiltDelta}°).`,
+          { nativeAndroidApk: true, tiltDelta: this.tiltDelta, detail }
+        );
+        this.captureAndEmitTelemetry({ forceStatus: 'moved' });
+        return;
+      }
+
+      if (detail.backgroundSwitchCount != null && Number.isFinite(Number(detail.backgroundSwitchCount))) {
+        this.backgroundSwitchCount = Math.max(
+          this.backgroundSwitchCount,
+          Number(detail.backgroundSwitchCount)
+        );
+      } else {
+        this.backgroundSwitchCount += 1;
+      }
+      this._lastKnownBgSwitchCount = this.backgroundSwitchCount;
+      this.backgrounded = true;
+
+      const description =
+        detail.description ||
+        detail.message ||
+        (isMultiWindow
+          ? 'Android Native Companion entered split-screen / multi-window mode during active examination.'
+          : `Android Native Companion left foreground (${reason}; switches: ${this.backgroundSwitchCount}).`);
+
+      // Immediately emit high-severity companion_app_backgrounded alert (bypass 4s throttle)
+      this._lastAlertAt.companion_app_backgrounded = 0;
+      this._emitAlert('companion_app_backgrounded', 'high', 1.0, description, {
+        nativeAndroidApk: true,
+        reason,
+        rawEventType: rawType || 'companion_app_backgrounded',
+        multiWindowDetected: this.multiWindowDetected,
+        backgroundSwitchCount: this.backgroundSwitchCount,
+        displayCount: this.displayCount,
+        flagSecureActive: this.flagSecureActive,
+        screenPinned: this.screenPinned,
+        detail,
+      });
+
+      this.captureAndEmitTelemetry({
+        forceStatus: isMultiWindow ? 'multi_window' : 'backgrounded',
+        skipFrame: true,
+      });
+    };
+
     this._boundListeners = {
       onDeviceOrientation,
       onDeviceMotion,
       onVisibilityChange,
       onPageHide,
+      onAndroidTamper,
     };
 
     window.addEventListener('deviceorientation', onDeviceOrientation);
     window.addEventListener('devicemotion', onDeviceMotion);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('veritas-android-tamper', onAndroidTamper);
 
     // Emit initial telemetry frame right away, then periodically
     this.captureAndEmitTelemetry();
@@ -701,6 +1210,9 @@ export class CompanionMonitorEngine {
   }
 
   captureAndEmitTelemetry({ forceStatus = null, skipFrame = false } = {}) {
+    // Poll authoritative Android native hardware sensors/flags if running inside APK
+    this._pollNativeAndroidTelemetry({ emitAlerts: true });
+
     let lightLevel = 0;
     let motionScore = 0;
     let thumbnailDataUrl = null;
@@ -741,7 +1253,9 @@ export class CompanionMonitorEngine {
 
     const status =
       forceStatus ||
-      (this.backgrounded
+      (this.multiWindowDetected
+        ? 'multi_window'
+        : this.backgrounded
         ? 'backgrounded'
         : this.phoneMoved
         ? 'moved'
@@ -758,18 +1272,29 @@ export class CompanionMonitorEngine {
       objects,
       status,
       thumbnailDataUrl,
-      wakeLockActive: this.wakeLockActive,
+      wakeLockActive: Boolean(this.wakeLockActive || this.nativeAndroidApk),
       backgrounded: this.backgrounded,
       cameraCovered: this.cameraCovered,
       cameraInterrupted: this.cameraInterrupted,
       facingMode: this.facingMode,
-      calibrated: Boolean(this.baselineOrientation),
+      calibrated: Boolean(this.baselineOrientation || this._nativeCalibrated),
       battery: {
         level: this.battery.level,
         charging: this.battery.charging,
         lowBatteryWarning: this.battery.lowBatteryWarning,
         supported: this.battery.supported,
       },
+      nativeAndroidApk: this.nativeAndroidApk,
+      ...(this.nativeAndroidApk
+        ? {
+            androidAppVersion: this.androidAppVersion || '8.0.0',
+            flagSecureActive: this.flagSecureActive,
+            screenPinned: this.screenPinned,
+            displayCount: this.displayCount,
+            backgroundSwitchCount: this.backgroundSwitchCount,
+            multiWindowDetected: this.multiWindowDetected,
+          }
+        : {}),
       timestamp: new Date().toISOString(),
     };
 
@@ -926,6 +1451,9 @@ export class CompanionMonitorEngine {
       window.removeEventListener('devicemotion', l.onDeviceMotion);
       document.removeEventListener('visibilitychange', l.onVisibilityChange);
       window.removeEventListener('pagehide', l.onPageHide);
+      if (l.onAndroidTamper) {
+        window.removeEventListener('veritas-android-tamper', l.onAndroidTamper);
+      }
       this._boundListeners = null;
     }
     this._detachBatteryMonitor();

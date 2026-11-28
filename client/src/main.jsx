@@ -9,3 +9,22 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     <App />
   </React.StrictMode>
 );
+
+// Register PWA Service Worker strictly in production (never interferes with Vite HMR or throws in headless/sandboxed browsers)
+if (
+  import.meta.env.PROD &&
+  typeof window !== 'undefined' &&
+  typeof navigator !== 'undefined' &&
+  'serviceWorker' in navigator &&
+  typeof navigator.serviceWorker?.register === 'function'
+) {
+  window.addEventListener('load', () => {
+    try {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+        // Non-fatal in headless browsers, restricted WebViews, or non-HTTPS origins
+      });
+    } catch {
+      // Ignore synchronous security errors in sandboxed iframes
+    }
+  });
+}

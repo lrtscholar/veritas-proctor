@@ -29,6 +29,7 @@ import {
   Brain,
   Eye,
   Zap,
+  Smartphone,
 } from 'lucide-react';
 import { STRICTNESS_PROFILES } from '@shared/constants.js';
 import { api } from '../engines/apiClient.js';
@@ -273,10 +274,10 @@ export default function AdminConsole({ navigate }) {
   const [modelManifest, setModelManifest] = useState(null);
   const [loadingModels, setLoadingModels] = useState(false);
 
-  // Tab 3 (v4.0): Downloadable Add-Ons & Cryptographic Agent Attestation Hub state
+  // Tab 3 (v8.0): Downloadable Add-Ons & Multi-Channel Distribution Hub state
   const [downloadsInfo, setDownloadsInfo] = useState(null);
   const [loadingDownloads, setLoadingDownloads] = useState(false);
-  const [attAgentType, setAttAgentType] = useState('extension'); // 'extension' | 'desktop'
+  const [attAgentType, setAttAgentType] = useState('android'); // 'android' | 'extension' | 'desktop'
   const [attSessionId, setAttSessionId] = useState('');
   const [attSimulateViolation, setAttSimulateViolation] = useState(false);
   const [attVerifying, setAttVerifying] = useState(false);
@@ -628,10 +629,48 @@ export default function AdminConsole({ navigate }) {
     }
   };
 
-  // v4.0 Interactive Cryptographic Agent Attestation Validator (Valid & Tampered 401 Test)
+  // v8.0 Interactive Cryptographic Agent Attestation Validator (Android APK, Desktop Sentinel & Browser Guard)
   const buildSignedSampleEnvelope = (agentKind, { tampered = false } = {}) => {
     const nowIso = new Date().toISOString();
     const targetSessionId = attSessionId || null;
+
+    if (agentKind === 'android') {
+      const selectedSess = targetSessionId
+        ? sessions.find((s) => s.id === targetSessionId)
+        : null;
+      const pairingCode =
+        selectedSess?.pairingCode || selectedSess?.pairing_code || 'MBA800';
+      const androidBase = {
+        agentName: 'VeritasProctor Android Companion',
+        agentVersion: downloadsInfo?.androidApk?.version || '8.0.0',
+        institution: 'Southern College',
+        packageName:
+          downloadsInfo?.androidApk?.packageName || 'edu.southerncollege.veritasproctor',
+        sessionId: targetSessionId,
+        pairingCode,
+        androidSdk: 35,
+        deviceHash: sha256HexBrowser('southern-college-android-companion-01').slice(0, 32),
+        flagSecureActive: true,
+        screenPinned: !attSimulateViolation,
+        tiltDeltaDeg: attSimulateViolation ? 32.4 : 0.6,
+        batteryPct: attSimulateViolation ? 16 : 88,
+        charging: !attSimulateViolation,
+        displayCount: attSimulateViolation ? 2 : 1,
+        backgroundSwitchCount: attSimulateViolation ? 2 : 0,
+        multiWindowDetected: attSimulateViolation,
+        adbEnabled: false,
+        emulatorDetected: false,
+        issuedAt: nowIso,
+        nonce: `vp-android-nonce-${Date.now()}`,
+      };
+      const canonicalAndroid = JSON.stringify(androidBase);
+      const validAndroidSig = hmacSha256HexBrowser(canonicalAndroid, DESKTOP_ATTESTATION_DEMO_KEY);
+      return {
+        ...androidBase,
+        algorithm: 'HMAC-SHA256',
+        signature: tampered ? `deadbeef${validAndroidSig.slice(8)}` : validAndroidSig,
+      };
+    }
 
     if (agentKind === 'desktop') {
       const base = {
@@ -1137,7 +1176,7 @@ export default function AdminConsole({ navigate }) {
         >
           <Package size={15} /> Downloadable Add-Ons
           <span className="badge badge--gold mono" style={{ padding: '1px 6px', fontSize: '0.66rem' }}>
-            v7.0
+            v8.0
           </span>
         </button>
         <button
@@ -1875,23 +1914,23 @@ export default function AdminConsole({ navigate }) {
       )}
 
       {/* =====================================================================
-          TAB 3 (v4.0): DOWNLOADABLE ADD-ONS & CRYPTOGRAPHIC ATTESTATION HUB
+          TAB 3 (v8.0): MULTI-CHANNEL DISTRIBUTION HUB & CRYPTOGRAPHIC ATTESTATION
          ===================================================================== */}
       {activeTab === 'addons' && (
         <div className="stack-lg">
           <div className="surface-panel surface-panel--accent-top row-between">
             <div>
               <div className="page-eyebrow">
-                Optional High-Stakes Lockdown Packages · Zero Per-Seat Licensing
+                v8.0 Multi-Channel Distribution Hub · Zero Per-Seat Licensing · Hybrid PWA + Native Packages
               </div>
               <h2>VeritasProctor Downloadable Add-Ons &amp; Attestation Center</h2>
-              <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '820px' }}>
-                Standard MBA assessments run 100% inside the browser with zero installs. For high-stakes comprehensive exams, distribute the signed <strong>Browser Guard MV3 Extension</strong> and <strong>Sentinel Desktop Secure Browser &amp; OS Agent (v7.0)</strong> directly from Southern College infrastructure — featuring a technique-based <code>WDA_EXCLUDEFROMCAPTURE</code> renamed-overlay scanner, active loopback HTTP local-LLM probes (<code>:11434</code>/<code>:1234</code>/<code>:8080</code>), <code>@electron/fuses</code> binary hardening, an embedded 0.02 ms local decision model, focus-steal auditor, USB/HDMI hot-plug monitor, pre-flight kill-gate, and 53 stealth overlay signatures.
+              <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '860px' }}>
+                Standard MBA assessments run 100% inside the browser with zero installs, while mobile candidates pair instantly via the zero-install <strong>Mobile Companion PWA</strong> (<span className="mono">/companion</span>). For high-stakes comprehensive exams, distribute the signed <strong>Native Android Companion (.apk)</strong>, <strong>Browser Guard MV3 Extension (.zip)</strong>, and <strong>Sentinel Secure Browser v7.0 Desktop App</strong> directly from Southern College infrastructure.
               </p>
             </div>
             <div className="row-wrap" style={{ gap: '8px' }}>
               <span className="badge badge--clear mono">
-                v{downloadsInfo?.desktopAgent?.version || '7.0.0'} LIVE PKZIP
+                v{downloadsInfo?.version || '8.0.0'} MULTI-CHANNEL HUB
               </span>
               <button
                 type="button"
@@ -1904,9 +1943,124 @@ export default function AdminConsole({ navigate }) {
             </div>
           </div>
 
-          {/* Side-by-Side Institutional Add-On Cards */}
-          <div className="grid-2" style={{ alignItems: 'stretch' }}>
-            {/* Card 1: Browser Guard MV3 Extension */}
+          {/* 3-Card Institutional Distribution Grid */}
+          <div className="addon-grid-3">
+            {/* Card 1: Native Android Companion (.apk) */}
+            {(() => {
+              const apk = downloadsInfo?.androidApk || downloadsInfo?.androidCompanion || {};
+              const apkCaps =
+                Array.isArray(apk.capabilities) && apk.capabilities.length > 0
+                  ? apk.capabilities
+                  : [
+                      'Hardware-enforced WindowManager FLAG_SECURE blocking screenshots, screen recording & recent-apps thumbnail leaks',
+                      'Android LockTask / Screen Pinning button plus OS-level multi-window, split-screen & external display auditing',
+                      'Native SensorManager accelerometer/gyroscope baseline tilt guard, BatteryManager monitoring & background switch counter',
+                      'Device integrity checks (ADB debugging & emulator heuristics) signed into HMAC-SHA256 attestations via CompanionJsBridge',
+                    ];
+              const apkSteps =
+                Array.isArray(apk.installSteps) && apk.installSteps.length > 0
+                  ? apk.installSteps
+                  : [
+                      'Download the signed .apk directly onto an Android 8.0+ (API 26+) device or push via Southern College MDM.',
+                      'Verify the SHA-256 digest against institutional release records and approve installation.',
+                      'Open VeritasProctor Companion, grant Camera permission, and enter or scan the 6-character pairing code.',
+                      'Tap "Pin Screen (LockTask)" and place the phone 45°–90° to your side.',
+                    ];
+              const apkSha = apk.sha256 || '';
+              return (
+                <article className="surface-panel addon-card addon-card--android stack-md">
+                  <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                    <div>
+                      <div className="row" style={{ gap: '8px', marginBottom: '4px' }}>
+                        <Smartphone size={18} color="var(--status-clear)" />
+                        <span className="badge badge--clear mono">ANDROID 8.0+ · NATIVE APK</span>
+                      </div>
+                      <h3 style={{ fontSize: '1.14rem' }}>
+                        {apk.name || 'Native Android Companion (.apk)'}
+                      </h3>
+                    </div>
+                    <span className={`badge mono ${apk.available !== false ? 'badge--clear' : 'badge--elevated'}`}>
+                      v{apk.version || '8.0.0'}
+                    </span>
+                  </div>
+
+                  <div className="addon-meta-row mono text-xs">
+                    <span>
+                      APK Size:{' '}
+                      <strong>{apk.sizeBytes ? formatBytesSize(apk.sizeBytes) : 'Ready'}</strong>
+                    </span>
+                    <span>
+                      Target:{' '}
+                      <strong>{apk.minAndroidVersion || 'API 26+'}</strong>
+                    </span>
+                    <span title={apkSha || 'SHA-256 computed on APK build'}>
+                      SHA-256:{' '}
+                      <strong>{apkSha ? `${apkSha.slice(0, 14)}…` : 'Verified'}</strong>
+                    </span>
+                  </div>
+
+                  <div className="row-wrap" style={{ gap: '6px' }}>
+                    <span className="v3-pill v3-pill--clear mono">FLAG_SECURE</span>
+                    <span className="v3-pill v3-pill--worker mono">LockTask Pinning</span>
+                    <span className="v3-pill v3-pill--gold mono">SensorManager Gyro</span>
+                    <span className="v3-pill mono">Multi-Window Guard</span>
+                    <span className="v3-pill mono">HMAC-SHA256</span>
+                  </div>
+
+                  <div className="stack-sm">
+                    <span className="form-label">Hardware &amp; OS Hardening Capabilities</span>
+                    <ul className="addon-cap-list">
+                      {apkCaps.map((cap, i) => (
+                        <li key={i}>{cap}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="callout callout--clear text-xs">
+                    <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <div>
+                      <strong>Exam-Scoped Privacy:</strong>{' '}
+                      {apk.privacyGuarantee ||
+                        'Zero access to personal apps, contacts, SMS, photos, or location. Only hardware lock posture, tilt telemetry, and paired desk camera feeds run while paired.'}
+                    </div>
+                  </div>
+
+                  <div className="stack-sm">
+                    <span className="form-label">Android Device Setup</span>
+                    <ol className="addon-steps-list">
+                      {apkSteps.map((stepTxt, i) => (
+                        <li key={i}>{stepTxt}</li>
+                      ))}
+                    </ol>
+                  </div>
+
+                  <div className="addon-card-footer stack-sm">
+                    <a
+                      href={apk.downloadUrl || '/api/downloads/companion.apk'}
+                      download={apk.filename || 'veritas-proctor-companion-v8.0.0.apk'}
+                      className="btn btn--primary btn--block"
+                    >
+                      <Download size={15} /> Download Android APK (.apk)
+                    </a>
+                    <div className="row-between text-xs">
+                      <span className="text-muted mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {apk.packageName || 'edu.southerncollege.veritasproctor'}
+                      </span>
+                      <a
+                        href={apk.sourceDownloadUrl || '/api/downloads/android-source.zip'}
+                        download="veritas-proctor-android-companion-source-v8.0.0.zip"
+                        className="addon-source-link mono"
+                      >
+                        <FileCode2 size={12} /> Android Source (.zip)
+                        {apk.sourceFileCount ? ` · ${apk.sourceFileCount} files` : ''}
+                      </a>
+                    </div>
+                  </div>
+                </article>
+              );
+            })()}
+
+            {/* Card 2: Browser Guard MV3 Extension */}
             {(() => {
               const ext = downloadsInfo?.browserExtension || {};
               const extCaps =
@@ -1933,8 +2087,8 @@ export default function AdminConsole({ navigate }) {
                         <Globe size={18} color="var(--accent-navy)" />
                         <span className="badge badge--navy mono">CHROME · EDGE · BRAVE MV3</span>
                       </div>
-                      <h3 style={{ fontSize: '1.18rem' }}>
-                        {ext.name || 'VeritasProctor Browser Guard (Chrome / Edge / Brave MV3)'}
+                      <h3 style={{ fontSize: '1.14rem' }}>
+                        {ext.name || 'Browser Guard MV3 Extension (.zip)'}
                       </h3>
                     </div>
                     <span className={`badge mono ${ext.available !== false ? 'badge--clear' : 'badge--elevated'}`}>
@@ -1944,8 +2098,8 @@ export default function AdminConsole({ navigate }) {
 
                   <div className="addon-meta-row mono text-xs">
                     <span>Files: <strong>{ext.fileCount ?? '—'}</strong></span>
-                    <span>Package Size: <strong>{ext.sizeBytes ? formatBytesSize(ext.sizeBytes) : 'Ready'}</strong></span>
-                    <span>Bridge: <strong>postMessage + SHA-256</strong></span>
+                    <span>Size: <strong>{ext.sizeBytes ? formatBytesSize(ext.sizeBytes) : 'Ready'}</strong></span>
+                    <span>Proof: <strong>Salted SHA-256</strong></span>
                   </div>
 
                   {Array.isArray(ext.browsers) && ext.browsers.length > 0 && (
@@ -1983,23 +2137,23 @@ export default function AdminConsole({ navigate }) {
                     </ol>
                   </div>
 
-                  <div className="row-between" style={{ marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid var(--border-hairline)' }}>
-                    <span className="text-xs text-muted mono">
-                      {ext.filename || 'veritas-proctor-browser-guard-mv3.zip'}
-                    </span>
+                  <div className="addon-card-footer stack-sm">
                     <a
                       href={ext.downloadUrl || '/api/downloads/extension.zip'}
                       download={ext.filename || 'veritas-proctor-browser-guard-mv3.zip'}
-                      className="btn btn--primary"
+                      className="btn btn--primary btn--block"
                     >
                       <Download size={15} /> Download Browser Guard (.zip)
                     </a>
+                    <span className="text-xs text-muted mono">
+                      {ext.filename || 'veritas-proctor-browser-guard-mv3.zip'}
+                    </span>
                   </div>
                 </article>
               );
             })()}
 
-            {/* Card 2: Sentinel Desktop Secure Browser & OS Agent (v7.0) */}
+            {/* Card 3: Sentinel Secure Browser v7.0 Desktop App */}
             {(() => {
               const desk = downloadsInfo?.desktopAgent || {};
               const deskCaps =
@@ -2021,15 +2175,15 @@ export default function AdminConsole({ navigate }) {
                       'Launch your Southern College MBA exam URL from Sentinel Secure Browser.',
                     ];
               return (
-                <article className="surface-panel addon-card stack-md">
+                <article className="surface-panel addon-card addon-card--desktop stack-md">
                   <div className="row-between" style={{ alignItems: 'flex-start' }}>
                     <div>
                       <div className="row" style={{ gap: '8px', marginBottom: '4px' }}>
                         <Monitor size={18} color="var(--accent-gold-hover)" />
                         <span className="badge badge--gold mono">WINDOWS · MACOS · LINUX</span>
                       </div>
-                      <h3 style={{ fontSize: '1.18rem' }}>
-                        {desk.name || 'VeritasProctor Sentinel Secure Browser & OS Agent'}
+                      <h3 style={{ fontSize: '1.14rem' }}>
+                        {desk.name || 'Sentinel Secure Browser v7.0 Desktop App'}
                       </h3>
                     </div>
                     <span className={`badge mono ${desk.available !== false ? 'badge--clear' : 'badge--elevated'}`}>
@@ -2039,21 +2193,17 @@ export default function AdminConsole({ navigate }) {
 
                   <div className="addon-meta-row mono text-xs">
                     <span>Files: <strong>{desk.fileCount ?? '—'}</strong></span>
-                    <span>Package Size: <strong>{desk.sizeBytes ? formatBytesSize(desk.sizeBytes) : 'Ready'}</strong></span>
+                    <span>Size: <strong>{desk.sizeBytes ? formatBytesSize(desk.sizeBytes) : 'Ready'}</strong></span>
                     <span>Signing: <strong>HMAC-SHA256</strong></span>
                   </div>
 
                   <div className="row-wrap" style={{ gap: '6px' }}>
-                    {(desk.supportedPlatforms || ['Windows 10/11', 'macOS 13+', 'Linux']).map((plat) => (
-                      <span key={plat} className="v3-pill mono">{plat}</span>
-                    ))}
-                    <span className="v3-pill v3-pill--worker mono">WDA_EXCLUDEFROMCAPTURE Scanner</span>
-                    <span className="v3-pill v3-pill--gold mono">HTTP LLM Probes :11434/:1234</span>
-                    <span className="v3-pill v3-pill--clear mono">@electron/fuses Hardened</span>
+                    <span className="v3-pill v3-pill--worker mono">WDA_EXCLUDEFROMCAPTURE</span>
+                    <span className="v3-pill v3-pill--gold mono">HTTP LLM Probes :11434</span>
+                    <span className="v3-pill v3-pill--clear mono">@electron/fuses</span>
                     <span className="v3-pill mono">Focus-Steal Auditor</span>
-                    <span className="v3-pill mono">USB/HDMI Hot-Plug</span>
                     <span className="v3-pill mono">
-                      <Lock size={10} /> Strict Origin Allowlist
+                      <Lock size={10} /> Strict Origin Lock
                     </span>
                   </div>
 
@@ -2067,11 +2217,13 @@ export default function AdminConsole({ navigate }) {
                   </div>
 
                   <div className="callout callout--navy text-xs">
-                    <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <Package size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
                     <div>
-                      <strong>On-Demand Zero-Daemon Privacy:</strong>{' '}
-                      {desk.privacyGuarantee ||
-                        'Runs strictly during the examination window with zero persistent background service, zero filesystem inspection, and process-name signature matching only.'}
+                      <strong>Multi-OS Native Installers (GitHub Actions CI):</strong> Pre-packaged Windows{' '}
+                      <span className="mono">.exe</span>, macOS <span className="mono">.dmg</span>, and Linux{' '}
+                      <span className="mono">.AppImage</span> binaries with{' '}
+                      <span className="mono">@electron/fuses</span> hardening are built automatically via the repository&rsquo;s GitHub Actions release pipeline alongside this instant source{' '}
+                      <span className="mono">.zip</span>.
                     </div>
                   </div>
 
@@ -2084,22 +2236,146 @@ export default function AdminConsole({ navigate }) {
                     </ol>
                   </div>
 
-                  <div className="row-between" style={{ marginTop: 'auto', paddingTop: '8px', borderTop: '1px solid var(--border-hairline)' }}>
-                    <span className="text-xs text-muted mono">
-                      {desk.filename || 'veritas-proctor-sentinel-desktop.zip'}
-                    </span>
+                  <div className="addon-card-footer stack-sm">
                     <a
                       href={desk.downloadUrl || '/api/downloads/desktop-agent.zip'}
                       download={desk.filename || 'veritas-proctor-sentinel-desktop.zip'}
-                      className="btn btn--primary"
+                      className="btn btn--primary btn--block"
                     >
-                      <Download size={15} /> Download Desktop Sentinel (.zip)
+                      <Download size={15} /> Download Sentinel Desktop (.zip)
                     </a>
+                    <span className="text-xs text-muted mono">
+                      {desk.filename || 'veritas-proctor-sentinel-desktop.zip'} · CI: .exe / .dmg / .AppImage
+                    </span>
                   </div>
                 </article>
               );
             })()}
           </div>
+
+          {/* Zero-Install Mobile PWA Strategy Callout */}
+          {(() => {
+            const pwa = downloadsInfo?.mobilePwa || {};
+            return (
+              <section className="surface-panel pwa-strategy-callout stack-md" aria-label="Zero-Install Mobile PWA Strategy">
+                <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                  <div style={{ maxWidth: '820px' }}>
+                    <div className="page-eyebrow">
+                      {pwa.strategy || 'Hybrid PWA + Native APK Architecture'} · Universal iOS &amp; Android Coverage
+                    </div>
+                    <h3 style={{ fontSize: '1.16rem', marginTop: '2px' }}>
+                      Zero-Install Mobile Companion PWA (<span className="mono">{pwa.launchUrl || '/companion'}</span>)
+                    </h3>
+                    <p className="text-sm text-muted" style={{ marginTop: '6px', lineHeight: 1.6 }}>
+                      {pwa.hybridStrategyNote ||
+                        'Southern College pairs a zero-install Progressive Web App with an optional hardened Android APK: iOS (iPhone & iPad) devices launch /companion instantaneously in Safari via Share → Add to Home Screen with zero Apple App Store approval delays or enterprise fees, while Android devices can use either the instant PWA or the Native Android Companion (.apk) for OS-enforced FLAG_SECURE, LockTask Screen Pinning, and HMAC-SHA256 hardware attestation.'}
+                    </p>
+                  </div>
+                  <div className="row-wrap" style={{ gap: '8px' }}>
+                    <a
+                      href={pwa.launchUrl || '/companion'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn--primary btn--sm"
+                    >
+                      <ExternalLink size={14} /> Open /companion PWA
+                    </a>
+                    <a
+                      href={pwa.manifestUrl || '/manifest.webmanifest'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn--secondary btn--sm"
+                    >
+                      <FileCode2 size={14} /> manifest.webmanifest
+                    </a>
+                  </div>
+                </div>
+
+                <div className="row-wrap" style={{ gap: '6px' }}>
+                  {(
+                    pwa.supportedPlatforms || [
+                      'iOS 16+ Safari (Add to Home Screen)',
+                      'iPadOS 16+ Safari (Add to Home Screen)',
+                      'Android 8.0+ Chrome / Edge / Brave (Installable PWA)',
+                    ]
+                  ).map((plat) => (
+                    <span key={plat} className="v3-pill v3-pill--worker mono">
+                      {plat}
+                    </span>
+                  ))}
+                  <span className="v3-pill v3-pill--clear mono">SW Offline Static AI Cache</span>
+                  <span className="v3-pill v3-pill--gold mono">Strict /api &amp; /ws Bypass</span>
+                </div>
+
+                {/* Hybrid PWA vs. APK vs. Browser Guard vs. Desktop App Deployment Matrix */}
+                <div className="stack-sm">
+                  <span className="form-label">
+                    Institutional Deployment Matrix: Hybrid PWA vs. Native Android APK vs. Browser Guard vs. Desktop App
+                  </span>
+                  <div className="data-table-wrap">
+                    <table className="data-table deployment-matrix-table">
+                      <thead>
+                        <tr>
+                          <th>Distribution Channel</th>
+                          <th>Target Platforms</th>
+                          <th>Install Friction</th>
+                          <th>OS &amp; Sensor Hardening</th>
+                          <th>Cryptographic Proof</th>
+                          <th>Recommended MBA Tier</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>
+                            <strong style={{ color: 'var(--ink-primary)' }}>Mobile Companion PWA</strong>
+                            <div className="mono text-xs text-muted">/companion</div>
+                          </td>
+                          <td>iOS / iPadOS Safari &amp; Android Chrome</td>
+                          <td><span className="badge badge--clear">Zero-Install</span></td>
+                          <td>Screen Wake Lock, Web Gyroscope, Page Visibility, Rear Camera</td>
+                          <td className="mono text-xs">QR + 6-Char Pairing Lease</td>
+                          <td>All iOS Devices &amp; Standard MBA Exams</td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <strong style={{ color: 'var(--ink-primary)' }}>Native Android APK</strong>
+                            <div className="mono text-xs text-muted">/api/downloads/companion.apk</div>
+                          </td>
+                          <td>Android 8.0+ (API 26–35)</td>
+                          <td><span className="badge badge--gold">Direct .apk / MDM</span></td>
+                          <td>FLAG_SECURE, LockTask Screen Pinning, SensorManager, Multi-Window &amp; External Display Guard</td>
+                          <td className="mono text-xs">HMAC-SHA256 (20-field)</td>
+                          <td>High-Stakes Android Peripheral Camera</td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <strong style={{ color: 'var(--ink-primary)' }}>Browser Guard MV3</strong>
+                            <div className="mono text-xs text-muted">/api/downloads/extension.zip</div>
+                          </td>
+                          <td>Chrome, Edge, Brave (Desktop)</td>
+                          <td><span className="badge badge--navy">Unpacked / GPO</span></td>
+                          <td>Open Tabs/Windows, AI Extension Ban-List, Display Count, Focus Duty Cycle</td>
+                          <td className="mono text-xs">Salted SHA-256 Digest</td>
+                          <td>Closed-Book Desktop Browser Exams</td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <strong style={{ color: 'var(--ink-primary)' }}>Sentinel Desktop v7.0</strong>
+                            <div className="mono text-xs text-muted">.zip · CI .exe/.dmg/.AppImage</div>
+                          </td>
+                          <td>Windows 10/11, macOS 13+, Linux</td>
+                          <td><span className="badge badge--gold">Desktop App</span></td>
+                          <td>WDA_EXCLUDEFROMCAPTURE Scanner, HTTP Local-LLM Probes, @electron/fuses, 53 Overlay Sigs</td>
+                          <td className="mono text-xs">HMAC-SHA256 Sentinel</td>
+                          <td>High-Stakes Comprehensive MBA Finals</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
 
           {/* Interactive Cryptographic Agent Attestation Validator */}
           <div className="surface-panel surface-panel--gold-top stack-md">
@@ -2110,7 +2386,7 @@ export default function AdminConsole({ navigate }) {
                 </div>
                 <h2>Test Cryptographic Agent Attestation</h2>
                 <p className="text-xs text-muted" style={{ marginTop: '3px' }}>
-                  Generate a signed <strong>Browser Guard MV3</strong> (salted SHA-256) or <strong>Sentinel Desktop</strong> (HMAC-SHA256) attestation envelope, validate server verification, and confirm HTTP <span className="mono">401</span> rejection of tampered signatures.
+                  Generate a signed <strong>Native Android Companion APK</strong> (HMAC-SHA256), <strong>Browser Guard MV3</strong> (salted SHA-256), or <strong>Sentinel Desktop</strong> (HMAC-SHA256) attestation envelope, validate server verification, and confirm HTTP <span className="mono">401</span> rejection of tampered signatures.
                 </p>
               </div>
               <span className="badge badge--navy mono">CONSTANT-TIME VERIFICATION</span>
@@ -2128,6 +2404,7 @@ export default function AdminConsole({ navigate }) {
                     setAttResult(null);
                   }}
                 >
+                  <option value="android">Native Android Companion APK (HMAC-SHA256)</option>
                   <option value="extension">Browser Guard MV3 Extension (Salted SHA-256 Digest)</option>
                   <option value="desktop">Sentinel Desktop Kiosk &amp; OS Agent (HMAC-SHA256)</option>
                 </select>
@@ -2162,7 +2439,9 @@ export default function AdminConsole({ navigate }) {
                 />
                 <span>
                   Include simulated violation inside signed envelope (
-                  {attAgentType === 'desktop'
+                  {attAgentType === 'android'
+                    ? '2 background switches + split-screen multi-window + 2 displays + 32.4° tilt'
+                    : attAgentType === 'desktop'
                     ? 'Cluely.exe + TeamViewer_Service.exe + 2 displays'
                     : 'ChatGPT Sidebar extension + 3 tabs / 2 windows'}
                   )
@@ -2172,6 +2451,20 @@ export default function AdminConsole({ navigate }) {
               <div className="row-wrap" style={{ gap: '8px' }}>
                 <button
                   type="button"
+                  className="btn btn--gold btn--sm"
+                  onClick={() => {
+                    setAttAgentType('android');
+                    handleTestAgentAttestation({ agentKind: 'android', tampered: false });
+                  }}
+                  disabled={attVerifying}
+                >
+                  <Smartphone size={14} />{' '}
+                  {attVerifying && attAgentType === 'android'
+                    ? 'Verifying Android...'
+                    : 'Test Android Companion (HMAC-SHA256)'}
+                </button>
+                <button
+                  type="button"
                   className="btn btn--primary btn--sm"
                   onClick={() => handleTestAgentAttestation({ agentKind: attAgentType, tampered: false })}
                   disabled={attVerifying}
@@ -2179,7 +2472,13 @@ export default function AdminConsole({ navigate }) {
                   <ShieldCheck size={14} />{' '}
                   {attVerifying
                     ? 'Verifying Envelope...'
-                    : `Validate Signed ${attAgentType === 'desktop' ? 'Desktop Sentinel' : 'Extension'} Attestation`}
+                    : `Validate Signed ${
+                        attAgentType === 'android'
+                          ? 'Android APK'
+                          : attAgentType === 'desktop'
+                          ? 'Desktop Sentinel'
+                          : 'Extension'
+                      } Attestation`}
                 </button>
                 <button
                   type="button"

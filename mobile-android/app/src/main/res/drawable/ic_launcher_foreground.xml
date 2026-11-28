@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Adaptive safe-zone centered Southern College shield -->
+    <path
+        android:fillColor="#D9BE8B"
+        android:pathData="M27,24 L81,24 L81,53 L27,53 Z" />
+    <path
+        android:fillColor="#A97C28"
+        android:pathData="M27,53 L81,53 L81,58 C81,73 66,83 54,88 C42,83 27,73 27,58 Z" />
+    <path
+        android:fillColor="#0F2342"
+        android:pathData="M32,29 L76,29 L76,57 C76,69 64,78 54,82 C44,78 32,69 32,57 Z" />
+    <path
+        android:fillColor="#F7F5F0"
+        android:pathData="M37,39 L46,39 L54,60 L62,39 L71,39 L58,72 L50,72 Z" />
+</vector>

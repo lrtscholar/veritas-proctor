@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Burnished Brass Shield -->
+    <path
+        android:fillColor="#A97C28"
+        android:pathData="M18,16 L90,16 L90,56 C90,77 69,92 54,98 C39,92 18,77 18,56 Z" />
+    <!-- Inner Southern Navy Shield -->
+    <path
+        android:fillColor="#0F2342"
+        android:pathData="M24,22 L84,22 L84,55 C84,72 67,85 54,91 C41,85 24,72 24,55 Z" />
+    <!-- Warm Alabaster Veritas 'V' -->
+    <path
+        android:fillColor="#F7F5F0"
+        android:pathData="M31,34 L43,34 L54,62 L65,34 L77,34 L60,76 L48,76 Z" />
+</vector>

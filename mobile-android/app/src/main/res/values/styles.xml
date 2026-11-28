@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.VeritasProctor" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/southern_navy</item>
+        <item name="android:colorPrimaryDark">@color/southern_navy_dark</item>
+        <item name="android:colorAccent">@color/burnished_brass</item>
+        <item name="android:statusBarColor">@color/southern_navy_dark</item>
+        <item name="android:navigationBarColor">@color/southern_navy_dark</item>
+        <item name="android:windowBackground">@color/warm_alabaster</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

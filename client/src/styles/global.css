@@ -4369,7 +4369,125 @@ mark.stem-highlight,
   border-color: var(--border-strong);
 }
 
+/* ==========================================================================
+   v8.0 Installable Mobile PWA, Native Android APK Bridge & Multi-Channel Hub
+   ========================================================================== */
+
+.addon-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: stretch;
+}
+
+.addon-card--android {
+  border-top-color: var(--status-clear);
+}
+
+.addon-card--desktop {
+  border-top-color: var(--accent-gold);
+}
+
+.addon-card-footer {
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.addon-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent-navy);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--transition-fast);
+}
+
+.addon-source-link:hover {
+  color: var(--accent-gold-hover);
+  text-decoration: underline;
+}
+
+.pwa-strategy-callout {
+  border-left: 4px solid var(--accent-gold);
+  border-top: 1px solid var(--accent-gold-border);
+  background: var(--bg-surface);
+}
+
+.deployment-matrix-table th,
+.deployment-matrix-table td {
+  padding: 10px 12px;
+  font-size: var(--text-xs);
+  vertical-align: top;
+  line-height: 1.5;
+}
+
+.android-apk-badge {
+  border: 1px solid var(--status-clear-border);
+  letter-spacing: 0.02em;
+}
+
+.android-native-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.companion-install-tip {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-gold);
+}
+
+.companion-install-tip--compact {
+  padding: 10px var(--space-3);
+  gap: var(--space-2);
+}
+
+.companion-ios-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-body);
+  line-height: 1.48;
+}
+
+.onboarding-apk-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color var(--transition-fast);
+}
+
+.onboarding-apk-link:hover {
+  color: var(--accent-navy);
+  text-decoration: underline;
+}
+
 /* ---------- Responsive Breakpoints ---------- */
+@media (max-width: 1180px) {
+  .addon-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1080px) {
   .pillars-strip {
     grid-template-columns: 1fr;
@@ -4438,9 +4556,14 @@ mark.stem-highlight,
   }
   .fleet-grid,
   .pathway-grid,
+  .addon-grid-3,
   .forensic-snapshot-grid,
   .strengths-summary-strip {
     grid-template-columns: 1fr;
+  }
+  .android-native-bar {
+    flex-direction: column;
+    align-items: stretch;
   }
   .kpi-strip--5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -1,0 +1,179 @@
+name: Build VeritasProctor Multi-OS Apps & Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build & Sign Android Companion APK (SDK 35)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK 35 (build-tools;35.0.0 & platforms;android-35)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0 platforms;android-35'
+
+      - name: Decode production keystore if provided in repository secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.VERITAS_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "${KEYSTORE_B64:-}" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > /tmp/veritas-release-signing.jks
+            echo "VERITAS_ANDROID_KEYSTORE=/tmp/veritas-release-signing.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build, zipalign, sign & verify veritas-proctor-companion.apk
+        env:
+          VERITAS_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.VERITAS_ANDROID_KEYSTORE_PASSWORD }}
+          VERITAS_ANDROID_KEY_ALIAS: ${{ secrets.VERITAS_ANDROID_KEY_ALIAS }}
+          VERITAS_ANDROID_KEY_PASSWORD: ${{ secrets.VERITAS_ANDROID_KEY_PASSWORD }}
+        run: |
+          bash mobile-android/scripts/build-apk.sh
+          sha256sum mobile-android/dist/veritas-proctor-companion.apk > mobile-android/dist/veritas-proctor-companion.apk.sha256
+
+      - name: Upload Android Companion APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veritas-proctor-companion-apk
+          path: |
+            mobile-android/dist/veritas-proctor-companion.apk
+            mobile-android/dist/veritas-proctor-companion.apk.sha256
+          if-no-files-found: error
+
+  build-browser-extension:
+    name: Package Chrome MV3 Browser Guard (.zip)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate MV3 manifest & package veritas-proctor-browser-guard-mv3.zip
+        run: |
+          python3 - <<'PY'
+          import json, os, zipfile
+
+          with open("extension/manifest.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+          assert manifest.get("manifest_version") == 3, "Expected Manifest V3"
+          print(f"Validated extension: {manifest.get('name')} v{manifest.get('version')}")
+
+          os.makedirs("release-artifacts", exist_ok=True)
+          out_zip = "release-artifacts/veritas-proctor-browser-guard-mv3.zip"
+          skip = {".git", ".DS_Store", "Thumbs.db", "node_modules"}
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk("extension"):
+                  dirs[:] = sorted(d for d in dirs if d not in skip)
+                  for name in sorted(files):
+                      if name in skip:
+                          continue
+                      full = os.path.join(root, name)
+                      rel = os.path.relpath(full, "extension")
+                      zf.write(full, arcname=os.path.join("veritas-proctor-browser-guard-mv3", rel))
+          print(f"Built {out_zip} ({os.path.getsize(out_zip)} bytes)")
+          PY
+          sha256sum release-artifacts/veritas-proctor-browser-guard-mv3.zip > release-artifacts/veritas-proctor-browser-guard-mv3.zip.sha256
+
+      - name: Upload Browser Guard MV3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: veritas-proctor-browser-guard-mv3
+          path: |
+            release-artifacts/veritas-proctor-browser-guard-mv3.zip
+            release-artifacts/veritas-proctor-browser-guard-mv3.zip.sha256
+          if-no-files-found: error
+
+  build-desktop-sentinel:
+    name: Build Sentinel Secure Browser (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux AppImage
+            build_script: build:linux
+            artifact_name: veritas-proctor-sentinel-linux
+            artifact_glob: desktop-agent/dist/*.AppImage
+          - os: windows-latest
+            label: Windows Installer (.exe)
+            build_script: build:win
+            artifact_name: veritas-proctor-sentinel-windows
+            artifact_glob: desktop-agent/dist/*.exe
+          - os: macos-latest
+            label: macOS Disk Image (.dmg)
+            build_script: build:mac
+            artifact_name: veritas-proctor-sentinel-macos
+            artifact_glob: desktop-agent/dist/*.dmg
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install desktop-agent dependencies
+        working-directory: desktop-agent
+        run: npm install --no-audit --no-fund
+
+      - name: Verify @electron/fuses security hardening policy
+        working-directory: desktop-agent
+        run: npm run sentinel:fuses-check
+
+      - name: Build Sentinel Desktop installer via electron-builder
+        working-directory: desktop-agent
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run ${{ matrix.build_script }}
+
+      - name: Upload Sentinel Desktop artifact (${{ matrix.label }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Multi-OS Release Bundle (v* tags)
+    needs: [build-android-apk, build-browser-extension, build-desktop-sentinel]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: release-bundle
+        run: |
+          rm -f *.sha256
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-bundle/*

@@ -36,6 +36,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,6 +45,8 @@ import { chromium } from 'playwright-core';
 
 import { createServer } from '../server/index.js';
 import { RECORDINGS_DIR } from '../server/routes/media.js';
+import { buildAndroidCanonicalBody } from '../server/routes/downloads.js';
+import { hmacSha256Hex } from '../server/services/crypto.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +67,7 @@ const EXPECTED_LOCAL_MODELS = [
   'yolox_nano.onnx',
 ];
 
-describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v7.0)', { timeout: 300_000 }, () => {
+describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v8.0)', { timeout: 300_000 }, () => {
   let instance;
   let baseUrl;
   let tempDir;
@@ -869,7 +872,7 @@ describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
   });
 
-  it('5. Admin Console (/admin) v4.0 Downloadable Add-Ons & Live Cryptographic Agent Attestation (Valid + HTTP 401 Tampered Rejection) in Chrome', { timeout: 60_000 }, async () => {
+  it('5. Admin Console (/admin) v8.0 Downloadable Add-Ons (Android APK, Browser Guard, Sentinel Desktop, Zero-Install PWA Matrix) & Live Cryptographic Agent Attestation (Valid + HTTP 401 Tampered Rejection) in Chrome', { timeout: 60_000 }, async () => {
     const page = await context.newPage();
     attachErrorCollectors(page, 'admin-addons');
 
@@ -881,16 +884,35 @@ describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.getByRole('tab', { name: /Downloadable Add-Ons/i }).click();
       await page.getByRole('heading', { name: /VeritasProctor Downloadable Add-Ons & Attestation Center/i }).waitFor({ timeout: 10_000 });
 
-      // Verify both Browser Guard MV3 Extension & Sentinel Secure Browser v6.0 cards + live .zip links render
+      // Verify v8.0 Native Android Companion (.apk) card + Browser Guard MV3 + Sentinel Desktop cards render
+      await page.locator('.addon-card--android').waitFor({ timeout: 10_000 });
+      await page.getByText(/VeritasProctor Android Companion \(\.apk\)/i).first().waitFor({ timeout: 10_000 });
       await page.getByText(/VeritasProctor Browser Guard/i).first().waitFor({ timeout: 10_000 });
       await page.getByText(/VeritasProctor Sentinel (Desktop|Secure Browser)/i).first().waitFor({ timeout: 10_000 });
 
+      const apkLink = page.locator('a[href="/api/downloads/companion.apk"]');
+      const androidSrcLink = page.locator('a[href="/api/downloads/android-source.zip"]');
       const extLink = page.locator('a[href="/api/downloads/extension.zip"]');
       const deskLink = page.locator('a[href="/api/downloads/desktop-agent.zip"]');
+      assert.ok((await apkLink.count()) >= 1, 'Expected /api/downloads/companion.apk download link in Add-Ons tab');
+      assert.ok((await androidSrcLink.count()) >= 1, 'Expected /api/downloads/android-source.zip download link in Add-Ons tab');
       assert.ok((await extLink.count()) >= 1, 'Expected /api/downloads/extension.zip download link in Add-Ons tab');
       assert.ok((await deskLink.count()) >= 1, 'Expected /api/downloads/desktop-agent.zip download link in Add-Ons tab');
 
-      // Confirm both .zip endpoints return HTTP 200 application/zip directly via Chrome request context
+      // Confirm Android APK, Android Source ZIP, Extension ZIP & Desktop Agent ZIP return HTTP 200 directly via Chrome request context
+      const apkResp = await page.request.get(`${baseUrl}/api/downloads/companion.apk`);
+      assert.equal(apkResp.status(), 200);
+      assert.equal(
+        (apkResp.headers()['content-type'] || '').split(';')[0].trim(),
+        'application/vnd.android.package-archive'
+      );
+      assert.match(apkResp.headers()['x-veritas-apk-sha256'] || '', /^[a-f0-9]{64}$/);
+      assert.ok((await apkResp.body()).length > 50_000, 'Expected compiled Android APK > 50KB');
+
+      const androidSrcResp = await page.request.get(`${baseUrl}/api/downloads/android-source.zip`);
+      assert.equal(androidSrcResp.status(), 200);
+      assert.ok((androidSrcResp.headers()['content-type'] || '').includes('application/zip'));
+
       const extZipResp = await page.request.get(`${baseUrl}/api/downloads/extension.zip`);
       assert.equal(extZipResp.status(), 200);
       assert.ok((extZipResp.headers()['content-type'] || '').includes('application/zip'));
@@ -898,8 +920,32 @@ describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       assert.equal(deskZipResp.status(), 200);
       assert.ok((deskZipResp.headers()['content-type'] || '').includes('application/zip'));
 
-      // Interactive Test Cryptographic Agent Attestation: Browser Guard MV3 Extension (Valid 200 + Tampered 401)
+      // Verify Zero-Install Mobile PWA Callout & Hybrid Deployment Matrix render cleanly
+      const pwaCallout = page.locator('[aria-label="Zero-Install Mobile PWA Strategy"]');
+      await pwaCallout.waitFor({ timeout: 10_000 });
+      const pwaCalloutText = await pwaCallout.innerText();
+      assert.ok(pwaCalloutText.includes('Zero-Install Mobile Companion PWA'), `Expected Zero-Install Mobile Companion PWA heading, got: ${pwaCalloutText}`);
+      assert.ok(pwaCalloutText.includes('manifest.webmanifest'), 'Expected manifest.webmanifest link in PWA callout');
+
+      const matrixTable = page.locator('table.deployment-matrix-table');
+      await matrixTable.waitFor({ timeout: 10_000 });
+      const matrixText = await matrixTable.innerText();
+      assert.ok(matrixText.includes('Mobile Companion PWA'), 'Deployment Matrix missing Mobile Companion PWA row');
+      assert.ok(matrixText.includes('Native Android APK'), 'Deployment Matrix missing Native Android APK row');
+      assert.ok(matrixText.includes('Browser Guard MV3'), 'Deployment Matrix missing Browser Guard MV3 row');
+      assert.ok(matrixText.includes('Sentinel Desktop v7.0'), 'Deployment Matrix missing Sentinel Desktop v7.0 row');
+
+      // Interactive Test Cryptographic Agent Attestation 1: Native Android Companion (HMAC-SHA256) — Valid 200 + Tampered 401
       await page.getByRole('heading', { name: /Test Cryptographic Agent Attestation/i }).waitFor({ timeout: 10_000 });
+      await page.getByRole('button', { name: /Test Android Companion \(HMAC-SHA256\)/i }).click();
+      await page.getByText(/VeritasProctor Android Companion Cryptographic Attestation Verified/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/HTTP 200 · VERIFIED/i).waitFor({ timeout: 5_000 });
+
+      await page.getByRole('button', { name: /Test Tampered Signature Rejection \(401\)/i }).click();
+      await page.getByText(/Tampered Signature Correctly Rejected by Server \(HTTP 401\)/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/HTTP 401 · REJECTED/i).waitFor({ timeout: 5_000 });
+
+      // Interactive Test Cryptographic Agent Attestation 2: Browser Guard MV3 Extension (Valid 200 + Tampered 401)
       await page.locator('#att-agent-type').selectOption('extension');
 
       await page.getByRole('button', { name: /Validate Signed Extension Attestation/i }).click();
@@ -910,7 +956,7 @@ describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.getByText(/Tampered Signature Correctly Rejected by Server \(HTTP 401\)/i).waitFor({ timeout: 10_000 });
       await page.getByText(/HTTP 401 · REJECTED/i).waitFor({ timeout: 5_000 });
 
-      // Switch to Sentinel Desktop Kiosk & OS Agent (HMAC-SHA256): Valid 200 + Tampered 401
+      // Interactive Test Cryptographic Agent Attestation 3: Sentinel Desktop Kiosk & OS Agent (HMAC-SHA256): Valid 200 + Tampered 401
       await page.locator('#att-agent-type').selectOption('desktop');
       await page.getByRole('button', { name: /Validate Signed Desktop Sentinel Attestation/i }).click();
       await page.getByText(/VeritasProctor Sentinel Desktop Cryptographic Attestation Verified/i).waitFor({ timeout: 10_000 });
@@ -1408,13 +1454,145 @@ describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
   });
 
-  it('11. Zero uncaught browser pageerrors & zero actionable console errors across ALL 6 routes (/, /exam/:id, /companion/:code, /proctor, /gradebook, /admin)', () => {
+  it('11. v8.0 Companion Page Native Android APK Bridge (/companion/:code with FLAG_SECURE + LockTask Pinning + HMAC Attestation) & Installable PWA (/manifest.webmanifest, /sw.js, PNG Icons) in Chrome', { timeout: 60_000 }, async () => {
+    const created = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-priya-patel' }),
+    }).then((r) => r.json());
+    assert.ok(created.id && created.pairingCode, 'Expected created session id and pairingCode');
+
+    // Pre-sign an authentic 20-field HMAC-SHA256 Android attestation envelope for the mocked APK WebView bridge
+    const attBase = {
+      agentName: 'VeritasProctor Android Companion',
+      agentVersion: '8.0.0',
+      institution: 'Southern College',
+      packageName: 'edu.southerncollege.veritasproctor',
+      sessionId: created.id,
+      pairingCode: created.pairingCode,
+      androidSdk: 35,
+      deviceHash: crypto.createHash('sha256').update('chrome-e2e-android-device').digest('hex').slice(0, 32),
+      flagSecureActive: true,
+      screenPinned: false,
+      tiltDeltaDeg: 0.4,
+      batteryPct: 86,
+      charging: true,
+      displayCount: 1,
+      backgroundSwitchCount: 0,
+      multiWindowDetected: false,
+      adbEnabled: false,
+      emulatorDetected: false,
+      issuedAt: new Date().toISOString(),
+      nonce: `vp-e2e-android-${Date.now()}`,
+    };
+    const signedAndroidEnvelope = {
+      ...attBase,
+      algorithm: 'HMAC-SHA256',
+      signature: hmacSha256Hex(buildAndroidCanonicalBody(attBase)),
+    };
+
+    const page = await context.newPage();
+    attachErrorCollectors(page, 'companion-android-v8');
+
+    try {
+      await page.addInitScript((envelope) => {
+        const state = {
+          agentName: 'VeritasProctor Android Companion',
+          agentVersion: '8.0.0',
+          institution: 'Southern College',
+          packageName: 'edu.southerncollege.veritasproctor',
+          androidSdk: 35,
+          flagSecureActive: true,
+          screenPinned: false,
+          calibrated: false,
+          tiltDeltaDeg: 0.4,
+          batteryPct: 86,
+          charging: true,
+          lowBatteryWarning: false,
+          displayCount: 1,
+          backgroundSwitchCount: 0,
+          multiWindowDetected: false,
+        };
+        window.__VERITAS_ANDROID_COMPANION__ = {
+          getVersion: () => '8.0.0',
+          getNativeTelemetryJson: () => JSON.stringify(state),
+          calibrateBaseline: () => {
+            state.calibrated = true;
+            state.tiltDeltaDeg = 0.0;
+            return JSON.stringify({ ok: true, calibrated: true, tiltDeltaDeg: 0 });
+          },
+          requestScreenPinning: () => {
+            state.screenPinned = true;
+            return true;
+          },
+          stopScreenPinning: () => {
+            state.screenPinned = false;
+            return true;
+          },
+          getSignedAttestationJson: () => JSON.stringify(envelope),
+        };
+      }, signedAndroidEnvelope);
+
+      await page.goto(`${baseUrl}/companion/${encodeURIComponent(created.pairingCode)}`, {
+        waitUntil: 'networkidle',
+      });
+
+      // 1. Assert emerald Native Android APK badge & FLAG_SECURE status render cleanly
+      const apkBadge = page.locator('.android-apk-badge');
+      await apkBadge.waitFor({ timeout: 10_000 });
+      assert.ok(
+        (await apkBadge.innerText()).includes('Android Native APK · FLAG_SECURE Active'),
+        `Expected emerald "Android Native APK · FLAG_SECURE Active" badge, got: ${await apkBadge.innerText()}`
+      );
+      await page.locator('.badge', { hasText: /LIVE SYNC/i }).waitFor({ timeout: 15_000 });
+      await page.getByText(/FLAG_SECURE ON/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/HMAC-SHA256 Attested/i).waitFor({ timeout: 10_000 });
+      await page.locator('.battery-pill', { hasText: /86% · CHG/i }).waitFor({ timeout: 10_000 });
+
+      // 2. Assert "Pin Screen (LockTask)" button renders and toggles LockTask state cleanly
+      const pinBtn = page.getByRole('button', { name: /Pin Screen \(LockTask\)/i });
+      await pinBtn.waitFor({ timeout: 10_000 });
+      await pinBtn.click();
+      const unpinBtn = page.getByRole('button', { name: /Screen Pinned \(Unpin LockTask\)/i });
+      await unpinBtn.waitFor({ timeout: 10_000 });
+      await unpinBtn.click();
+      await pinBtn.waitFor({ timeout: 10_000 });
+
+      // 3. Verify installable PWA <link rel="manifest">, /manifest.webmanifest, /sw.js & PNG icons in Chrome
+      const manifestHref = await page.locator('link[rel="manifest"]').getAttribute('href');
+      assert.equal(manifestHref, '/manifest.webmanifest', 'Expected <link rel="manifest" href="/manifest.webmanifest">');
+
+      const manifestResp = await page.request.get(`${baseUrl}/manifest.webmanifest`);
+      assert.equal(manifestResp.status(), 200);
+      const manifestJson = await manifestResp.json();
+      assert.equal(manifestJson.start_url, '/companion');
+      assert.equal(manifestJson.display, 'standalone');
+      assert.ok(manifestJson.icons.some((i) => i.src === '/icons/icon-192.png'));
+      assert.ok(manifestJson.icons.some((i) => i.src === '/icons/icon-512.png'));
+
+      const swResp = await page.request.get(`${baseUrl}/sw.js`);
+      assert.equal(swResp.status(), 200);
+      const swBody = await swResp.text();
+      assert.ok(swBody.includes('/api/') && swBody.includes('/ws'), 'Service Worker must strictly bypass /api/ and /ws');
+
+      const icon192Resp = await page.request.get(`${baseUrl}/icons/icon-192.png`);
+      assert.equal(icon192Resp.status(), 200);
+      assert.ok((icon192Resp.headers()['content-type'] || '').includes('image/png'));
+      const icon512Resp = await page.request.get(`${baseUrl}/icons/icon-512.png`);
+      assert.equal(icon512Resp.status(), 200);
+      assert.ok((icon512Resp.headers()['content-type'] || '').includes('image/png'));
+    } finally {
+      await page.close().catch(() => {});
+    }
+  });
+
+  it('12. Zero uncaught browser pageerrors & zero actionable console errors across ALL 6 routes (/, /exam/:id, /companion/:code, /proctor, /gradebook, /admin)', () => {
     const expectedAdmin401Errors = allConsoleErrors.filter(
       (msg) => msg.includes('[admin-addons]') && msg.includes('401 (Unauthorized)')
     );
     assert.ok(
-      expectedAdmin401Errors.length <= 2,
-      `Expected at most 2 intentional tampered-signature 401 browser network logs in Test 5, got ${expectedAdmin401Errors.length}`
+      expectedAdmin401Errors.length <= 3,
+      `Expected at most 3 intentional tampered-signature 401 browser network logs in Test 5 (Android + Extension + Desktop), got ${expectedAdmin401Errors.length}`
     );
 
     const actionableConsoleErrors = allConsoleErrors.filter(

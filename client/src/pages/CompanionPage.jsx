@@ -14,9 +14,20 @@ import {
   BatteryWarning,
   RefreshCw,
   LogOut,
+  ShieldCheck,
+  Pin,
+  Download,
+  Monitor,
+  Share,
 } from 'lucide-react';
 import { api, VeritasSocket } from '../engines/apiClient.js';
-import { CompanionMonitorEngine } from '../engines/companionEngine.js';
+import {
+  CompanionMonitorEngine,
+  detectAndroidCompanionBridge,
+  requestNativeScreenPinning,
+  stopNativeScreenPinning,
+  getSignedAndroidAttestation,
+} from '../engines/companionEngine.js';
 
 const COMPANION_CODE_STORAGE_KEY = 'veritas_companion_code';
 
@@ -103,6 +114,24 @@ export default function CompanionPage({ initialCode = '' }) {
   const [heartbeatCount, setHeartbeatCount] = useState(0);
   const [tamperAlert, setTamperAlert] = useState('');
 
+  // v8.0 Native Android Companion APK Bridge & Mobile PWA Install State
+  const [androidBridge, setAndroidBridge] = useState(() => detectAndroidCompanionBridge());
+  const [screenPinned, setScreenPinned] = useState(() => Boolean(detectAndroidCompanionBridge().screenPinned));
+  const [pinNotice, setPinNotice] = useState('');
+  const [androidAttested, setAndroidAttested] = useState(false);
+  const [deferredPwaPrompt, setDeferredPwaPrompt] = useState(null);
+  const [pwaInstalled, setPwaInstalled] = useState(() => {
+    try {
+      if (typeof window === 'undefined') return false;
+      return Boolean(
+        window.matchMedia?.('(display-mode: standalone)')?.matches ||
+          window.navigator?.standalone === true
+      );
+    } catch {
+      return false;
+    }
+  });
+
   const videoRef = useRef(null);
   const socketRef = useRef(null);
   const engineRef = useRef(null);
@@ -111,6 +140,25 @@ export default function CompanionPage({ initialCode = '' }) {
   const recoveryDismissTimerRef = useRef(null);
   const frameCounterRef = useRef(0);
   const autoPairedRef = useRef(false);
+
+  const isNativeAndroidApk = Boolean(androidBridge?.available || telemetry?.nativeAndroidApk);
+  const flagSecureActive = Boolean(
+    telemetry?.flagSecureActive ?? androidBridge?.flagSecureActive ?? isNativeAndroidApk
+  );
+  const nativeDisplayCount = Math.max(
+    1,
+    Number(telemetry?.displayCount ?? androidBridge?.displayCount ?? 1) || 1
+  );
+  const nativeBackgroundSwitches = Math.max(
+    0,
+    Number(telemetry?.backgroundSwitchCount ?? androidBridge?.backgroundSwitchCount ?? 0) || 0
+  );
+  const nativeMultiWindow = Boolean(
+    telemetry?.multiWindowDetected ?? androidBridge?.multiWindowDetected ?? false
+  );
+  const isIosBrowser =
+    typeof navigator !== 'undefined' &&
+    /iPad|iPhone|iPod/i.test(navigator.userAgent || '');
 
   const stopAll = () => {
     if (simTimerRef.current) {
@@ -142,7 +190,66 @@ export default function CompanionPage({ initialCode = '' }) {
   };
 
   useEffect(() => {
-    return () => stopAll();
+    // Re-check Android bridge after mount (handles delayed WebView JS injection)
+    const detected = detectAndroidCompanionBridge();
+    if (detected.available) {
+      setAndroidBridge(detected);
+      setScreenPinned(Boolean(detected.screenPinned));
+      const rawB = detected.telemetry?.battery || {};
+      const lvl =
+        rawB.level ??
+        detected.telemetry?.batteryLevel ??
+        detected.telemetry?.batteryPct ??
+        null;
+      if (lvl != null && Number.isFinite(Number(lvl))) {
+        const chg = Boolean(
+          rawB.charging ??
+            detected.telemetry?.batteryCharging ??
+            detected.telemetry?.charging ??
+            false
+        );
+        setBattery({
+          level: Math.round(Number(lvl)),
+          charging: chg,
+          lowBatteryWarning: Number(lvl) < 20 && !chg,
+          supported: true,
+        });
+      }
+    }
+
+    const onAndroidReady = () => {
+      const next = detectAndroidCompanionBridge();
+      if (next.available) {
+        setAndroidBridge(next);
+        setScreenPinned(Boolean(next.screenPinned));
+      }
+    };
+    const onAndroidCalibrated = () => {
+      setCalibrated(true);
+      setTamperAlert('');
+      setTelemetry((prev) => ({ ...prev, tiltDelta: 0, status: 'calibrated_locked' }));
+    };
+
+    const onBeforeInstall = (ev) => {
+      ev.preventDefault();
+      setDeferredPwaPrompt(ev);
+    };
+    const onAppInstalled = () => {
+      setDeferredPwaPrompt(null);
+      setPwaInstalled(true);
+    };
+    window.addEventListener('veritas-android-ready', onAndroidReady);
+    window.addEventListener('veritas-android-calibrated', onAndroidCalibrated);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+
+    return () => {
+      window.removeEventListener('veritas-android-ready', onAndroidReady);
+      window.removeEventListener('veritas-android-calibrated', onAndroidCalibrated);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+      stopAll();
+    };
   }, []);
 
   // Ensure live stream binds to video element whenever active monitor mounts or recovers camera
@@ -175,6 +282,12 @@ export default function CompanionPage({ initialCode = '' }) {
   const startCameraAndMonitor = async (sess, pairingCode) => {
     stopAll();
 
+    const bridgeNow = detectAndroidCompanionBridge();
+    if (bridgeNow.available) {
+      setAndroidBridge(bridgeNow);
+      setScreenPinned(Boolean(bridgeNow.screenPinned));
+    }
+
     // 1. Open WebSocket as companion
     const ws = new VeritasSocket({
       role: 'companion',
@@ -185,7 +298,11 @@ export default function CompanionPage({ initialCode = '' }) {
     ws.on('open', () => {
       ws.send('companion_paired', {
         pairingCode,
-        deviceLabel: /Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)
+        nativeAndroidApk: Boolean(bridgeNow.available),
+        flagSecureActive: Boolean(bridgeNow.flagSecureActive),
+        deviceLabel: bridgeNow.available
+          ? `Android Native Companion APK v${bridgeNow.version || '8.0.0'}`
+          : /Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)
           ? 'Smartphone Peripheral'
           : 'Secondary Browser Companion',
       });
@@ -193,7 +310,25 @@ export default function CompanionPage({ initialCode = '' }) {
     ws.connect();
     socketRef.current = ws;
 
-    // 2. Instantiate CompanionMonitorEngine (handles battery monitor, wake lock, gyro guard & camera auto-recovery)
+    // Submit cryptographic Android Companion HMAC-SHA256 attestation if running inside native APK
+    if (bridgeNow.available) {
+      const signedEnv = getSignedAndroidAttestation(sess.id, pairingCode);
+      if (signedEnv && typeof signedEnv === 'object') {
+        api
+          .post('/api/downloads/verify-attestation', {
+            ...signedEnv,
+            sessionId: signedEnv.sessionId || sess.id,
+          })
+          .then((res) => {
+            if (res?.verified) setAndroidAttested(true);
+          })
+          .catch(() => {
+            // Non-blocking: pairing continues even if attestation endpoint rejects/offline
+          });
+      }
+    }
+
+    // 2. Instantiate CompanionMonitorEngine (handles native Android bridge, battery monitor, wake lock, gyro guard & camera auto-recovery)
     const monitor = new CompanionMonitorEngine({
       socket: ws,
       onTelemetry: (data) => {
@@ -204,6 +339,21 @@ export default function CompanionPage({ initialCode = '' }) {
         }));
         if (data?.battery) {
           setBattery(data.battery);
+        }
+        if (data?.screenPinned !== undefined) {
+          setScreenPinned(Boolean(data.screenPinned));
+        }
+        if (data?.nativeAndroidApk) {
+          setAndroidBridge((prev) => ({
+            ...prev,
+            available: true,
+            nativeAndroidApk: true,
+            flagSecureActive: data.flagSecureActive ?? prev.flagSecureActive,
+            screenPinned: data.screenPinned ?? prev.screenPinned,
+            displayCount: data.displayCount ?? prev.displayCount,
+            backgroundSwitchCount: data.backgroundSwitchCount ?? prev.backgroundSwitchCount,
+            multiWindowDetected: data.multiWindowDetected ?? prev.multiWindowDetected,
+          }));
         }
         setHeartbeatCount((c) => c + 1);
       },
@@ -293,9 +443,18 @@ export default function CompanionPage({ initialCode = '' }) {
       // Simulation peripheral stream for single-device headless/no-camera evaluation
       setDemoSimMode(true);
       setCameraReady(false);
+      // If inside Native Android APK without camera (e.g. emulator), still start sensor & tamper bridge listeners
+      if (bridgeNow.available) {
+        monitor.start(null).catch(() => {});
+      }
       simTimerRef.current = setInterval(() => {
         frameCounterRef.current += 1;
-        const tilt = Number((Math.random() * 1.4).toFixed(1));
+        if (bridgeNow.available) {
+          monitor.syncNativeAndroidState({ emitAlerts: true });
+        }
+        const tilt = bridgeNow.available
+          ? Number(monitor.tiltDelta || 0)
+          : Number((Math.random() * 1.4).toFixed(1));
         const motion = Number((0.03 + Math.random() * 0.05).toFixed(2));
         const thumb = createSimulatedPeripheralFrame(frameCounterRef.current, tilt);
         const currentBat = monitor.battery || {
@@ -309,11 +468,28 @@ export default function CompanionPage({ initialCode = '' }) {
           motionScore: motion,
           lightLevel: 0.78,
           objects: [],
-          status: 'active',
+          status: monitor.multiWindowDetected
+            ? 'multi_window'
+            : monitor.backgrounded
+            ? 'backgrounded'
+            : 'active',
           battery: { ...currentBat },
           thumbnailDataUrl: thumb,
+          nativeAndroidApk: Boolean(monitor.nativeAndroidApk),
+          ...(monitor.nativeAndroidApk
+            ? {
+                flagSecureActive: monitor.flagSecureActive,
+                screenPinned: monitor.screenPinned,
+                displayCount: monitor.displayCount,
+                backgroundSwitchCount: monitor.backgroundSwitchCount,
+                multiWindowDetected: monitor.multiWindowDetected,
+              }
+            : {}),
         };
         setTelemetry(packet);
+        if (monitor.nativeAndroidApk) {
+          setScreenPinned(Boolean(monitor.screenPinned));
+        }
         if (currentBat.supported) setBattery({ ...currentBat });
         setHeartbeatCount((c) => c + 1);
         socketRef.current?.send('companion_telemetry', packet);
@@ -395,13 +571,55 @@ export default function CompanionPage({ initialCode = '' }) {
     setCodeInput('');
   };
 
+  const handleToggleScreenPinning = () => {
+    setPinNotice('');
+    if (screenPinned) {
+      const res = engineRef.current?.stopNativeScreenPinning
+        ? engineRef.current.stopNativeScreenPinning()
+        : stopNativeScreenPinning();
+      setScreenPinned(Boolean(res?.screenPinned));
+      setPinNotice(
+        res?.ok
+          ? 'Android LockTask screen pinning released.'
+          : res?.error || 'Hold Back + Overview to unpin if managed by Android OS.'
+      );
+      return;
+    }
+
+    const res = engineRef.current?.requestNativeScreenPinning
+      ? engineRef.current.requestNativeScreenPinning()
+      : requestNativeScreenPinning();
+    setScreenPinned(Boolean(res?.screenPinned || res?.ok));
+    setPinNotice(
+      res?.ok
+        ? 'Android LockTask screen pinning requested — accept the OS pin dialog to lock this screen.'
+        : res?.error || 'Enable Screen Pinning in Android Settings → Security if prompted.'
+    );
+  };
+
+  const handleInstallPwa = async () => {
+    if (!deferredPwaPrompt) return;
+    try {
+      deferredPwaPrompt.prompt();
+      const choice = await deferredPwaPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        setPwaInstalled(true);
+      }
+      setDeferredPwaPrompt(null);
+    } catch {
+      setDeferredPwaPrompt(null);
+    }
+  };
+
   const handleCalibrateLock = async () => {
     setTamperAlert('');
     try {
       if (engineRef.current?.requestMotionPermissions) {
         await engineRef.current.requestMotionPermissions();
       }
-      if (engineRef.current?.calibrateOrientation) {
+      if (engineRef.current?.calibrateBaseline) {
+        await engineRef.current.calibrateBaseline();
+      } else if (engineRef.current?.calibrateOrientation) {
         await engineRef.current.calibrateOrientation();
       }
       if (engineRef.current?.acquireWakeLock) {
@@ -426,6 +644,16 @@ export default function CompanionPage({ initialCode = '' }) {
       lightLevel: telemetry.lightLevel || 0.75,
       objects: [],
       status: 'calibrated_locked',
+      nativeAndroidApk: isNativeAndroidApk,
+      ...(isNativeAndroidApk
+        ? {
+            flagSecureActive,
+            screenPinned,
+            displayCount: nativeDisplayCount,
+            backgroundSwitchCount: nativeBackgroundSwitches,
+            multiWindowDetected: nativeMultiWindow,
+          }
+        : {}),
       thumbnailDataUrl: demoSimMode ? createSimulatedPeripheralFrame(frameCounterRef.current + 1, 0) : undefined,
     });
   };
@@ -494,6 +722,23 @@ export default function CompanionPage({ initialCode = '' }) {
                 {battery.level}%{battery.charging ? ' · CHG' : ''}
               </span>
             )}
+            {isNativeAndroidApk && (
+              <span
+                className="badge badge--clear mono android-apk-badge"
+                role="status"
+                title="Running inside VeritasProctor Native Android Companion APK with hardware FLAG_SECURE screenshot & screen-recording protection"
+              >
+                <ShieldCheck size={12} />{' '}
+                {flagSecureActive
+                  ? 'Android Native APK · FLAG_SECURE Active'
+                  : 'Android Native APK'}
+              </span>
+            )}
+            {!isNativeAndroidApk && pwaInstalled && (
+              <span className="badge badge--navy mono" role="status">
+                PWA Standalone
+              </span>
+            )}
             <span
               className={`badge ${
                 wsStatus === 'connected'
@@ -507,6 +752,48 @@ export default function CompanionPage({ initialCode = '' }) {
             </span>
           </div>
         </div>
+
+        {/* Native Android APK LockTask Screen Pinning & Hardware Status Strip */}
+        {isNativeAndroidApk && (
+          <div className="android-native-bar">
+            <div className="row-wrap" style={{ gap: '8px' }}>
+              <span className="v3-pill v3-pill--clear mono">
+                <ShieldCheck size={11} /> FLAG_SECURE {flagSecureActive ? 'ON' : 'OFF'}
+              </span>
+              <span
+                className={`v3-pill mono ${
+                  nativeDisplayCount > 1 ? 'v3-pill--warn' : 'v3-pill--worker'
+                }`}
+              >
+                <Monitor size={11} /> Displays: {nativeDisplayCount}
+              </span>
+              <span
+                className={`v3-pill mono ${
+                  nativeBackgroundSwitches > 0 || nativeMultiWindow ? 'v3-pill--warn' : ''
+                }`}
+              >
+                App Switches: {nativeBackgroundSwitches}
+                {nativeMultiWindow ? ' · SPLIT-SCREEN' : ''}
+              </span>
+              {androidAttested && (
+                <span className="v3-pill v3-pill--clear mono">HMAC-SHA256 Attested</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`btn btn--sm ${screenPinned ? 'btn--clear-outline' : 'btn--primary'}`}
+              onClick={handleToggleScreenPinning}
+            >
+              <Pin size={13} />{' '}
+              {screenPinned ? 'Screen Pinned (Unpin LockTask)' : 'Pin Screen (LockTask)'}
+            </button>
+          </div>
+        )}
+        {pinNotice && (
+          <div className="text-xs text-muted" style={{ marginTop: '6px' }} role="status">
+            {pinNotice}
+          </div>
+        )}
       </div>
 
       {/* Pairing Gate */}
@@ -566,6 +853,54 @@ export default function CompanionPage({ initialCode = '' }) {
               <strong>Placement Guidelines:</strong> Prop your smartphone 45°–90° to your left or right side so your desk surface, hands, keyboard, and computer display are visible in frame. Keep this screen awake for the duration of the exam.
             </div>
           </div>
+
+          {/* Regular Browser Tip: Native Android APK Download + iOS/Android PWA Install Prompt */}
+          {!isNativeAndroidApk && (
+            <div className="companion-install-tip stack-sm">
+              <div className="row-between" style={{ gap: '8px' }}>
+                <div>
+                  <div className="form-label" style={{ marginBottom: '2px' }}>
+                    Enhanced Mobile App &amp; Full-Screen PWA
+                  </div>
+                  <p className="text-xs text-muted" style={{ lineHeight: 1.5 }}>
+                    This browser page works instantly on iOS and Android. For OS-enforced{' '}
+                    <span className="mono">FLAG_SECURE</span> screenshot blocking,{' '}
+                    <span className="mono">LockTask</span> screen pinning, and native{' '}
+                    <span className="mono">SensorManager</span> tilt guard on Android, install the institutional APK.
+                  </p>
+                </div>
+              </div>
+
+              <div className="row-wrap" style={{ gap: '8px' }}>
+                <a
+                  href="/api/downloads/companion.apk"
+                  download="veritas-proctor-companion.apk"
+                  className="btn btn--secondary btn--sm"
+                >
+                  <Download size={14} /> Download Android Companion (.apk)
+                </a>
+                {deferredPwaPrompt && !pwaInstalled && (
+                  <button
+                    type="button"
+                    className="btn btn--gold btn--sm"
+                    onClick={handleInstallPwa}
+                  >
+                    <Smartphone size={14} /> Install Web App (PWA)
+                  </button>
+                )}
+              </div>
+
+              {!pwaInstalled && (
+                <div className="companion-ios-hint text-xs">
+                  <Share size={13} style={{ flexShrink: 0, marginTop: '1px', color: 'var(--accent-navy)' }} />
+                  <span>
+                    <strong>iOS Safari {isIosBrowser ? '(Detected)' : '(iPhone / iPad)'}:</strong> Tap the{' '}
+                    <strong>Share</strong> icon and choose <strong>Add to Home Screen (PWA)</strong> for full-screen standalone proctoring with zero App Store download.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         /* Active Companion Monitor View */
@@ -752,6 +1087,48 @@ export default function CompanionPage({ initialCode = '' }) {
                 {heartbeatCount} frames synced
               </div>
             </div>
+
+            {isNativeAndroidApk && (
+              <>
+                <div className="companion-metric-tile">
+                  <div className="telemetry-stat-label">Native Displays &amp; Pinning</div>
+                  <div
+                    className="mono text-sm"
+                    style={{
+                      fontWeight: 600,
+                      marginTop: '6px',
+                      color: nativeDisplayCount > 1 ? 'var(--status-high)' : 'var(--status-clear)',
+                    }}
+                  >
+                    {nativeDisplayCount} display{nativeDisplayCount === 1 ? '' : 's'} ·{' '}
+                    {screenPinned ? 'PINNED' : 'UNPINNED'}
+                  </div>
+                  <div className="text-xs text-muted">
+                    FLAG_SECURE: {flagSecureActive ? 'Active' : 'Inactive'}
+                  </div>
+                </div>
+
+                <div className="companion-metric-tile">
+                  <div className="telemetry-stat-label">Background / Split-Screen</div>
+                  <div
+                    className="mono text-sm"
+                    style={{
+                      fontWeight: 600,
+                      marginTop: '6px',
+                      color:
+                        nativeBackgroundSwitches > 0 || nativeMultiWindow
+                          ? 'var(--status-high)'
+                          : 'var(--status-clear)',
+                    }}
+                  >
+                    {nativeBackgroundSwitches} switch{nativeBackgroundSwitches === 1 ? '' : 'es'}
+                  </div>
+                  <div className="text-xs text-muted">
+                    {nativeMultiWindow ? 'Multi-window violation!' : 'Foreground locked'}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Evaluator Tamper Test Control */}
@@ -767,6 +1144,22 @@ export default function CompanionPage({ initialCode = '' }) {
               </button>
             </div>
           </div>
+
+          {!isNativeAndroidApk && (
+            <div className="companion-install-tip companion-install-tip--compact row-between">
+              <span className="text-xs text-muted">
+                <strong>Android?</strong> Optional native APK adds <span className="mono">FLAG_SECURE</span> &amp; LockTask pinning.{' '}
+                {!pwaInstalled && 'On iOS Safari, tap Share → Add to Home Screen (PWA).'}
+              </span>
+              <a
+                href="/api/downloads/companion.apk"
+                download="veritas-proctor-companion.apk"
+                className="btn btn--ghost btn--xs"
+              >
+                <Download size={12} /> Download Android Companion (.apk)
+              </a>
+            </div>
+          )}
         </div>
       )}
     </div>

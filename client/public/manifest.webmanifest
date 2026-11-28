@@ -1,0 +1,82 @@
+{
+  "id": "/companion",
+  "name": "VeritasProctor — Southern College MBA",
+  "short_name": "VeritasProctor",
+  "description": "Southern College School of Business MBA Proctored Assessment Suite — Privacy-preserving Edge-ONNX monitoring and Dual-Use Mobile Peripheral Camera.",
+  "start_url": "/companion",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#0F2342",
+  "background_color": "#F7F5F0",
+  "categories": ["education", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "MBA Exam Portal",
+      "short_name": "Portal",
+      "description": "Launch Southern College MBA examinations and system checks",
+      "url": "/",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Mobile Companion Camera",
+      "short_name": "Companion",
+      "description": "Pair smartphone as a dual-use 45°-90° peripheral camera",
+      "url": "/companion",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Proctor Command Center",
+      "short_name": "Proctor",
+      "description": "Monitor live MBA exam sessions and review forensic dossiers",
+      "url": "/proctor",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "MBA Gradebook",
+      "short_name": "Gradebook",
+      "description": "Review institutional grades, essay rubrics, and psychometrics",
+      "url": "/gradebook",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

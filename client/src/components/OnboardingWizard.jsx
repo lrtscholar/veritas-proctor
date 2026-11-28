@@ -1416,6 +1416,13 @@ export default function OnboardingWizard({
                 >
                   <ExternalLink size={14} /> Open Companion in New Tab (Single-Device Test)
                 </a>
+                <a
+                  href="/api/downloads/companion.apk"
+                  download="veritas-proctor-companion.apk"
+                  className="onboarding-apk-link text-xs"
+                >
+                  <Download size={12} /> Using Android? Optional Native APK with Screen Pinning
+                </a>
               </div>
 
               <div className="stack-md">

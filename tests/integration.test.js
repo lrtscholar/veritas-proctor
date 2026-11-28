@@ -53,6 +53,11 @@
  *      Offline Recovery, Technique-Based Anti-Overlay (`WDA_EXCLUDEFROMCAPTURE`, Loopback HTTP
  *      LLM Probe, `@electron/fuses`), Upgraded Cronbach Psychometrics, Student Strengths Report,
  *      FERPA Video Playback Access Audit Log, and Automated Retention Governance & Legal Hold.
+ *  13. v8.0 Compiled & Signed Native Android Companion APK (`apksigner verify` + `aapt2 dump badging`
+ *      + `/api/downloads/companion.apk` + `/api/downloads/android-source.zip` + CI workflow),
+ *      Native Android Companion 20-Field HMAC-SHA256 Attestation & Tamper Audit Chain,
+ *      Installable PWA Assets (`manifest.webmanifest`, `sw.js`, PNG Icons), and
+ *      `CompanionMonitorEngine` Native Android Bridge (`window.__VERITAS_ANDROID_COMPANION__`).
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -117,7 +122,13 @@ import {
   RECORDING_MODES,
   selectSupportedVideoMimeType,
 } from '../client/src/engines/videoRecorder.js';
-import { CompanionMonitorEngine } from '../client/src/engines/companionEngine.js';
+import {
+  CompanionMonitorEngine,
+  detectAndroidCompanionBridge,
+  requestNativeScreenPinning,
+  stopNativeScreenPinning,
+  getSignedAndroidAttestation,
+} from '../client/src/engines/companionEngine.js';
 import { getDb } from '../server/db.js';
 import { createRateLimiter } from '../server/middleware/rateLimit.js';
 import {
@@ -133,7 +144,11 @@ import {
   computeSebRequestHash,
   computeSebConfigKeyHash,
 } from '../server/middleware/sebVerify.js';
-import { signToken, verifyToken } from '../server/services/crypto.js';
+import { signToken, verifyToken, hmacSha256Hex } from '../server/services/crypto.js';
+import {
+  buildAndroidCanonicalBody,
+  ANDROID_APK_PATH,
+} from '../server/routes/downloads.js';
 import {
   DeterministicTelemetryCollector,
   computeDeterministicInference,
@@ -4162,7 +4177,7 @@ describe('Suite 9 — v4.0 Deterministic Behavioral Forensics, OS Sentinel, Coho
     const infoRes = await fetch(`${baseUrl}/api/downloads/info`);
     assert.equal(infoRes.status, 200);
     const info = await infoRes.json();
-    assert.equal(info.version, '4.0.0');
+    assert.equal(info.version, '8.0.0');
     assert.equal(info.browserExtension.available, true);
     assert.equal(info.browserExtension.downloadUrl, '/api/downloads/extension.zip');
     assert.ok(info.browserExtension.fileCount >= 5);
@@ -7062,6 +7077,599 @@ describe('Suite 12 — v7.0 Neuro-Symbolic 32-Feat ONNX, One-Euro Filter, Techni
     }
   });
 });
+
+/* ============================================================================
+ * SUITE 13: v8.0 SIGNED ANDROID APK, ANDROID ATTESTATION, PWA MANIFEST/SW &
+ *           NATIVE ANDROID BRIDGE
+ * ============================================================================ */
+
+describe('Suite 13 — v8.0 Signed Android APK, Android Attestation, PWA Manifest/SW & Native Android Bridge', () => {
+  let instance;
+  let baseUrl;
+
+  before(async () => {
+    instance = createServer({ dbPath: ':memory:', seed: true });
+    await new Promise((resolve) => instance.server.listen(0, '127.0.0.1', resolve));
+    const { port } = instance.server.address();
+    baseUrl = `http://127.0.0.1:${port}`;
+  });
+
+  after(async () => {
+    if (instance) {
+      await instance.close({ closeDatabase: true });
+    }
+  });
+
+  function inspectZipBufferWithPython(zipBuffer) {
+    const py = spawnSync(
+      'python3',
+      [
+        '-c',
+        'import zipfile, io, sys, json; z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.testzip() is None, "CRC/integrity error"; print(json.dumps({"count": len(z.namelist()), "names": z.namelist()}))',
+      ],
+      { input: zipBuffer, encoding: 'utf8' }
+    );
+    assert.equal(py.status, 0, `Python zipfile integrity check failed: ${py.stderr}`);
+    return JSON.parse(py.stdout);
+  }
+
+  it('13.1 Compiled & Signed Android APK Integrity (apksigner verify + aapt2 dump badging + /api/downloads/companion.apk + /android-source.zip + CI workflow)', async () => {
+    // 1. Disk APK exists, non-trivial compiled size, valid ZIP with AndroidManifest.xml + classes.dex + resources.arsc
+    const apkDiskPath = path.join(PROJECT_ROOT, 'mobile-android', 'dist', 'veritas-proctor-companion.apk');
+    assert.equal(path.resolve(apkDiskPath), path.resolve(ANDROID_APK_PATH));
+    assert.ok(fs.existsSync(apkDiskPath), `Compiled Android APK missing at ${apkDiskPath}`);
+
+    const apkDiskBuf = fs.readFileSync(apkDiskPath);
+    assert.ok(apkDiskBuf.length > 50_000, `Expected APK size > 50KB, got ${apkDiskBuf.length} bytes`);
+    assert.equal(apkDiskBuf[0], 0x50, 'APK must start with PKZIP signature P');
+    assert.equal(apkDiskBuf[1], 0x4b, 'APK must start with PKZIP signature K');
+
+    const apkZipInfo = inspectZipBufferWithPython(apkDiskBuf);
+    for (const requiredEntry of ['AndroidManifest.xml', 'classes.dex', 'resources.arsc']) {
+      assert.ok(
+        apkZipInfo.names.includes(requiredEntry),
+        `APK archive missing required compiled entry "${requiredEntry}"; entries=${JSON.stringify(apkZipInfo.names.slice(0, 20))}`
+      );
+    }
+
+    const expectedApkSha256 = crypto.createHash('sha256').update(apkDiskBuf).digest('hex');
+    assert.match(expectedApkSha256, /^[a-f0-9]{64}$/);
+
+    // 2. External Android SDK 35 cryptographic signature & badging checks when /opt/android-sdk is installed on host
+    const apksignerBin = '/opt/android-sdk/build-tools/35.0.0/apksigner';
+    if (fs.existsSync(apksignerBin)) {
+      const signVerify = spawnSync(apksignerBin, ['verify', '--verbose', '--print-certs', apkDiskPath], {
+        encoding: 'utf8',
+      });
+      assert.equal(
+        signVerify.status,
+        0,
+        `apksigner verify failed (exit ${signVerify.status}): ${signVerify.stderr || signVerify.stdout}`
+      );
+      const signOut = `${signVerify.stdout}\n${signVerify.stderr}`;
+      assert.ok(signOut.includes('Verifies'), `Expected "Verifies" in apksigner output, got:\n${signOut}`);
+      assert.ok(
+        signOut.includes('Verified using v2 scheme (APK Signature Scheme v2): true'),
+        `Expected APK Signature Scheme v2 verified true, got:\n${signOut}`
+      );
+      assert.ok(
+        signOut.includes('Verified using v3 scheme (APK Signature Scheme v3): true'),
+        `Expected APK Signature Scheme v3 verified true, got:\n${signOut}`
+      );
+    }
+
+    const aapt2Bin = '/opt/android-sdk/build-tools/35.0.0/aapt2';
+    if (fs.existsSync(aapt2Bin)) {
+      const badging = spawnSync(aapt2Bin, ['dump', 'badging', apkDiskPath], {
+        encoding: 'utf8',
+      });
+      assert.equal(
+        badging.status,
+        0,
+        `aapt2 dump badging failed (exit ${badging.status}): ${badging.stderr || badging.stdout}`
+      );
+      assert.ok(
+        badging.stdout.includes("package: name='edu.southerncollege.veritasproctor'"),
+        `Expected package edu.southerncollege.veritasproctor in aapt2 badging:\n${badging.stdout}`
+      );
+      assert.ok(
+        badging.stdout.includes("versionName='8.0.0'"),
+        `Expected versionName='8.0.0' in aapt2 badging:\n${badging.stdout}`
+      );
+      assert.ok(badging.stdout.includes("minSdkVersion:'26'"), 'Expected minSdkVersion 26');
+      assert.ok(badging.stdout.includes("targetSdkVersion:'35'"), 'Expected targetSdkVersion 35');
+      assert.ok(
+        badging.stdout.includes("launchable-activity: name='edu.southerncollege.veritasproctor.MainActivity'"),
+        'Expected launchable MainActivity in APK manifest'
+      );
+    }
+
+    // 3. GET /api/health reports downloadableAgents.androidApk === true and mobilePwa === true
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.downloadableAgents?.androidApk, true, 'Expected /api/health downloadableAgents.androidApk === true');
+    assert.equal(health.downloadableAgents?.mobilePwa, true, 'Expected /api/health downloadableAgents.mobilePwa === true');
+
+    // 4. GET /api/downloads/info reports v8.0.0, androidApk metadata, and mobilePwa metadata
+    const infoRes = await fetch(`${baseUrl}/api/downloads/info`);
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.version, '8.0.0');
+    assert.equal(info.androidApk?.available, true);
+    assert.equal(info.androidApk?.packageName, 'edu.southerncollege.veritasproctor');
+    assert.equal(info.androidApk?.version, '8.0.0');
+    assert.equal(info.androidApk?.downloadUrl, '/api/downloads/companion.apk');
+    assert.equal(info.androidApk?.sourceDownloadUrl, '/api/downloads/android-source.zip');
+    assert.ok(info.androidApk?.sizeBytes > 50_000, `Expected androidApk.sizeBytes > 50000, got ${info.androidApk?.sizeBytes}`);
+    assert.equal(info.androidApk?.sizeBytes, apkDiskBuf.length);
+    assert.match(info.androidApk?.sha256 || '', /^[a-f0-9]{64}$/);
+    assert.equal(info.androidApk?.sha256, expectedApkSha256);
+    assert.equal(info.androidApk?.sourceAvailable, true);
+    assert.ok(info.androidApk?.sourceFileCount >= 10);
+
+    assert.equal(info.mobilePwa?.available, true);
+    assert.equal(info.mobilePwa?.version, '8.0.0');
+    assert.equal(info.mobilePwa?.launchUrl, '/companion');
+    assert.equal(info.mobilePwa?.manifestUrl, '/manifest.webmanifest');
+    assert.ok(Array.isArray(info.mobilePwa?.supportedPlatforms) && info.mobilePwa.supportedPlatforms.length >= 3);
+
+    // 5. GET & HEAD /api/downloads/companion.apk returns 200 APK MIME, exact X-Veritas-APK-SHA256 & byte-for-byte disk match
+    const apkHeadRes = await fetch(`${baseUrl}/api/downloads/companion.apk`, { method: 'HEAD' });
+    assert.equal(apkHeadRes.status, 200);
+    assert.equal(apkHeadRes.headers.get('x-veritas-apk-sha256'), expectedApkSha256);
+    assert.equal(Number(apkHeadRes.headers.get('content-length')), apkDiskBuf.length);
+
+    const apkRes = await fetch(`${baseUrl}/api/downloads/companion.apk`);
+    assert.equal(apkRes.status, 200);
+    assert.equal(
+      (apkRes.headers.get('content-type') || '').split(';')[0].trim(),
+      'application/vnd.android.package-archive'
+    );
+    assert.equal(apkRes.headers.get('x-veritas-apk-sha256'), expectedApkSha256);
+    const apkHttpBuf = Buffer.from(await apkRes.arrayBuffer());
+    assert.equal(apkHttpBuf.length, apkDiskBuf.length);
+    assert.ok(apkHttpBuf.equals(apkDiskBuf), 'HTTP /api/downloads/companion.apk bytes must match disk APK identically');
+
+    // 6. GET /api/downloads/android-source.zip returns valid PKZIP with all core Android sources & build script
+    const srcZipRes = await fetch(`${baseUrl}/api/downloads/android-source.zip`);
+    assert.equal(srcZipRes.status, 200);
+    assert.ok((srcZipRes.headers.get('content-type') || '').includes('application/zip'));
+    const srcZipBuf = Buffer.from(await srcZipRes.arrayBuffer());
+    assert.equal(srcZipBuf[0], 0x50);
+    assert.equal(srcZipBuf[1], 0x4b);
+    const srcZipInfo = inspectZipBufferWithPython(srcZipBuf);
+    for (const reqSource of [
+      'MainActivity.java',
+      'HardwareSentinel.java',
+      'CompanionJsBridge.java',
+      'AttestationSigner.java',
+      'build-apk.sh',
+    ]) {
+      assert.ok(
+        srcZipInfo.names.some((n) => n.endsWith(`/${reqSource}`) || n === reqSource),
+        `Missing "${reqSource}" inside android-source.zip: ${JSON.stringify(srcZipInfo.names)}`
+      );
+    }
+    assert.equal(
+      srcZipInfo.names.some((n) => n.includes('/dist/') || n.includes('/.gradle/') || n.includes('/build/')),
+      false,
+      'android-source.zip must exclude compiled dist/, .gradle/, and build/ artifacts'
+    );
+
+    // 7. GitHub Actions CI release pipeline (.github/workflows/build-apps.yml) covers Android APK & multi-OS Electron builds
+    const workflowPath = path.join(PROJECT_ROOT, '.github', 'workflows', 'build-apps.yml');
+    assert.ok(fs.existsSync(workflowPath), 'Expected .github/workflows/build-apps.yml workflow file');
+    const workflowText = fs.readFileSync(workflowPath, 'utf8');
+    assert.ok(workflowText.includes('build-android-apk'), 'Workflow must define build-android-apk job');
+    assert.ok(workflowText.includes('mobile-android/scripts/build-apk.sh'), 'Workflow must invoke build-apk.sh');
+    assert.ok(workflowText.includes('build-desktop-sentinel'), 'Workflow must define build-desktop-sentinel multi-OS job');
+    assert.ok(workflowText.includes('ubuntu-latest') && workflowText.includes('windows-latest') && workflowText.includes('macos-latest'), 'Workflow must build Linux, Windows, and macOS Electron targets');
+    assert.ok(workflowText.includes('sentinel:fuses-check'), 'Workflow must enforce @electron/fuses security check');
+    assert.ok(workflowText.includes('publish-release'), 'Workflow must define publish-release job');
+  });
+
+  it('13.2 Native Android Companion HMAC-SHA256 Attestation & Tamper Audit Chain (clean, tamper critical event + chain intact, and HTTP 401 tampered rejection)', async () => {
+    const created = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-priya-patel' }),
+    }).then((r) => r.json());
+    assert.ok(created.id && created.pairingCode, 'Expected created session id and pairingCode');
+
+    const deviceHash = crypto.createHash('sha256').update('southern-college-pixel-9-pro-test').digest('hex').slice(0, 32);
+
+    function signAndroidEnvelope(overrides = {}) {
+      const base = {
+        agentName: 'VeritasProctor Android Companion',
+        agentVersion: '8.0.0',
+        institution: 'Southern College',
+        packageName: 'edu.southerncollege.veritasproctor',
+        sessionId: created.id,
+        pairingCode: created.pairingCode,
+        androidSdk: 35,
+        deviceHash,
+        flagSecureActive: true,
+        screenPinned: true,
+        tiltDeltaDeg: 0.4,
+        batteryPct: 88,
+        charging: true,
+        displayCount: 1,
+        backgroundSwitchCount: 0,
+        multiWindowDetected: false,
+        adbEnabled: false,
+        emulatorDetected: false,
+        issuedAt: new Date().toISOString(),
+        nonce: `vp-test-nonce-${crypto.randomBytes(6).toString('hex')}`,
+        ...overrides,
+      };
+      const canonical = buildAndroidCanonicalBody(base);
+      const signature = hmacSha256Hex(canonical);
+      return {
+        ...base,
+        algorithm: 'HMAC-SHA256',
+        signature,
+      };
+    }
+
+    // 1. Valid clean 20-field signed envelope -> HTTP 200, verified: true, zero anomaly event
+    const cleanEnvelope = signAndroidEnvelope();
+    const cleanRes = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cleanEnvelope),
+    });
+    assert.equal(cleanRes.status, 200);
+    const cleanJson = await cleanRes.json();
+    assert.equal(cleanJson.verified, true);
+    assert.equal(cleanJson.agentType, 'android_companion');
+    assert.equal(cleanJson.verificationMethod, 'android_companion_hmac_sha256');
+    assert.equal(cleanJson.attachedToSession, created.id);
+    assert.equal(cleanJson.anomalyEvent, null);
+    assert.equal(cleanJson.environmentAttestation.androidCompanionVerified, true);
+    assert.equal(cleanJson.environmentAttestation.flagSecureActive, true);
+    assert.equal(cleanJson.environmentAttestation.screenPinned, true);
+    assert.equal(cleanJson.companionStatus.nativeApp, true);
+    assert.equal(cleanJson.companionStatus.clientType, 'android_apk');
+
+    // 2. Java double-format parity check (tiltDeltaDeg: 0 signed as 0.0) -> HTTP 200 verified
+    const javaParityBase = {
+      agentName: 'VeritasProctor Android Companion',
+      agentVersion: '8.0.0',
+      institution: 'Southern College',
+      packageName: 'edu.southerncollege.veritasproctor',
+      sessionId: created.id,
+      pairingCode: created.pairingCode,
+      androidSdk: 35,
+      deviceHash,
+      flagSecureActive: true,
+      screenPinned: true,
+      tiltDeltaDeg: 0,
+      batteryPct: 87,
+      charging: true,
+      displayCount: 1,
+      backgroundSwitchCount: 0,
+      multiWindowDetected: false,
+      adbEnabled: false,
+      emulatorDetected: false,
+      issuedAt: new Date().toISOString(),
+      nonce: `vp-java-parity-${crypto.randomBytes(6).toString('hex')}`,
+    };
+    const javaCanonical = buildAndroidCanonicalBody(javaParityBase).replace('"tiltDeltaDeg":0', '"tiltDeltaDeg":0.0');
+    const javaParityRes = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...javaParityBase,
+        algorithm: 'HMAC-SHA256',
+        signature: hmacSha256Hex(javaCanonical),
+      }),
+    });
+    assert.equal(javaParityRes.status, 200);
+    assert.equal((await javaParityRes.json()).verified, true);
+
+    // 3. Valid signed envelope reporting tamper (backgroundSwitchCount: 2, multiWindowDetected: true)
+    //    -> logs hash-chained `android_companion_tamper` critical event & keeps verify-chain 100% valid!
+    const tamperReportEnvelope = signAndroidEnvelope({
+      screenPinned: false,
+      tiltDeltaDeg: 29.5,
+      displayCount: 2,
+      backgroundSwitchCount: 2,
+      multiWindowDetected: true,
+    });
+    const tamperRes = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tamperReportEnvelope),
+    });
+    assert.equal(tamperRes.status, 200);
+    const tamperJson = await tamperRes.json();
+    assert.equal(tamperJson.verified, true);
+    assert.equal(tamperJson.attachedToSession, created.id);
+    assert.ok(tamperJson.anomalyEvent, 'Expected hash-chained android_companion_tamper event');
+    assert.equal(tamperJson.anomalyEvent.eventType, 'android_companion_tamper');
+    assert.equal(tamperJson.anomalyEvent.severity, 'critical');
+    assert.equal(tamperJson.anomalyEvent.source, 'companion_cam');
+    assert.equal(tamperJson.anomalyEvent.metadata.backgroundSwitchCount, 2);
+    assert.equal(tamperJson.anomalyEvent.metadata.multiWindowDetected, true);
+    assert.equal(tamperJson.anomalyEvent.metadata.displayCount, 2);
+    assert.ok(tamperJson.session.trustScore < 100, `Expected trustScore penalty on tamper, got ${tamperJson.session.trustScore}`);
+
+    const chain = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(created.id)}/verify-chain`).then((r) => r.json());
+    assert.equal(chain.valid, true, `Expected intact SHA-256 + HMAC audit chain after android_companion_tamper: ${JSON.stringify(chain)}`);
+    assert.ok(chain.totalEvents >= 1);
+
+    // 4. Tampered HMAC signature -> HTTP 401 rejected
+    const badSigRes = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...cleanEnvelope,
+        signature: `deadbeef${cleanEnvelope.signature.slice(8)}`,
+      }),
+    });
+    assert.equal(badSigRes.status, 401);
+    const badSigJson = await badSigRes.json();
+    assert.equal(badSigJson.verified, false);
+
+    // 5. Red-Team check: mutating signed payload fields (hiding backgroundSwitchCount 2 -> 0) -> HTTP 401 rejected!
+    const forgedPayloadRes = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...tamperReportEnvelope,
+        backgroundSwitchCount: 0,
+        multiWindowDetected: false,
+      }),
+    });
+    assert.equal(forgedPayloadRes.status, 401);
+    assert.equal((await forgedPayloadRes.json()).verified, false);
+  });
+
+  it('13.3 Installable PWA Assets (manifest.webmanifest, sw.js, PNG Icons) & CompanionMonitorEngine Native Android Bridge', async () => {
+    // 1. GET /manifest.webmanifest -> 200, valid JSON with start_url=/companion, display=standalone, 192 & 512 icons
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.start_url, '/companion');
+    assert.equal(manifest.display, 'standalone');
+    assert.ok(String(manifest.name || '').includes('VeritasProctor'));
+    assert.ok(Array.isArray(manifest.icons), 'manifest.webmanifest must list icons');
+    assert.ok(
+      manifest.icons.some((ic) => ic.src === '/icons/icon-192.png' && ic.sizes === '192x192'),
+      `Missing 192x192 icon in manifest.webmanifest: ${JSON.stringify(manifest.icons)}`
+    );
+    assert.ok(
+      manifest.icons.some((ic) => ic.src === '/icons/icon-512.png' && ic.sizes === '512x512'),
+      `Missing 512x512 icon in manifest.webmanifest: ${JSON.stringify(manifest.icons)}`
+    );
+
+    // 2. GET /sw.js -> 200, explicitly bypasses /api/ and /ws
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    const swText = await swRes.text();
+    assert.ok(swText.includes("'/api/'") || swText.includes('"/api/"'), 'sw.js must explicitly bypass /api/ endpoints');
+    assert.ok(swText.includes("'/ws'") || swText.includes('"/ws"'), 'sw.js must explicitly bypass /ws WebSocket path');
+    assert.ok(swText.includes('shouldStrictlyBypass'), 'sw.js must define strict bypass guard');
+    assert.ok(swText.includes("'/models/'") && swText.includes("'/icons/'"), 'sw.js must cache immutable local AI & icon assets');
+
+    // 3. GET /icons/icon-192.png & /icons/icon-512.png -> 200, valid PNG header + IHDR dimensions
+    const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for (const [iconUrl, expectedDim] of [
+      ['/icons/icon-192.png', 192],
+      ['/icons/icon-512.png', 512],
+    ]) {
+      const iconRes = await fetch(`${baseUrl}${iconUrl}`);
+      assert.equal(iconRes.status, 200, `Expected HTTP 200 for ${iconUrl}`);
+      assert.ok((iconRes.headers.get('content-type') || '').includes('image/png'), `Expected image/png for ${iconUrl}`);
+      const buf = Buffer.from(await iconRes.arrayBuffer());
+      assert.ok(buf.length > 500, `Expected non-empty PNG for ${iconUrl}`);
+      assert.deepEqual([...buf.subarray(0, 8)], PNG_SIG, `${iconUrl} must start with valid PNG header bytes`);
+      const ihdrW = buf.readUInt32BE(16);
+      const ihdrH = buf.readUInt32BE(20);
+      assert.equal(ihdrW, expectedDim, `Expected ${iconUrl} width=${expectedDim}, got ${ihdrW}`);
+      assert.equal(ihdrH, expectedDim, `Expected ${iconUrl} height=${expectedDim}, got ${ihdrH}`);
+    }
+
+    // 4. Unit-test CompanionMonitorEngine with mocked window.__VERITAS_ANDROID_COMPANION__ bridge
+    const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const prevDocumentDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const windowListeners = new Map();
+    const docListeners = new Map();
+
+    const nativeState = {
+      agentName: 'VeritasProctor Android Companion',
+      agentVersion: '8.0.0',
+      packageName: 'edu.southerncollege.veritasproctor',
+      androidSdk: 35,
+      flagSecureActive: true,
+      screenPinned: false,
+      calibrated: true,
+      tiltDeltaDeg: 1.2,
+      batteryPct: 84,
+      charging: true,
+      lowBatteryWarning: false,
+      displayCount: 1,
+      backgroundSwitchCount: 0,
+      multiWindowDetected: false,
+    };
+
+    let pinRequests = 0;
+    let unpinRequests = 0;
+    const mockBridge = {
+      getVersion: () => '8.0.0',
+      getNativeTelemetryJson: () => JSON.stringify(nativeState),
+      calibrateBaseline: () => {
+        nativeState.calibrated = true;
+        nativeState.tiltDeltaDeg = 0;
+        return JSON.stringify({ ok: true, calibrated: true, tiltDeltaDeg: 0 });
+      },
+      requestScreenPinning: () => {
+        pinRequests += 1;
+        nativeState.screenPinned = true;
+        return true;
+      },
+      stopScreenPinning: () => {
+        unpinRequests += 1;
+        nativeState.screenPinned = false;
+        return true;
+      },
+      getSignedAttestationJson: (sid, code) =>
+        JSON.stringify({
+          agentName: 'VeritasProctor Android Companion',
+          agentVersion: '8.0.0',
+          sessionId: sid,
+          pairingCode: code,
+          signature: 'a'.repeat(64),
+        }),
+    };
+
+    const mockWindow = {
+      __VERITAS_ANDROID_COMPANION__: mockBridge,
+      addEventListener(type, fn) {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        windowListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of windowListeners.get(ev.type) || []) {
+          fn(ev);
+        }
+        return true;
+      },
+    };
+    const mockDocument = {
+      hidden: false,
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+
+    let engine = null;
+    try {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: mockWindow });
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: mockDocument });
+
+      // 4a. detectAndroidCompanionBridge()
+      const detected = detectAndroidCompanionBridge();
+      assert.equal(detected.available, true);
+      assert.equal(detected.detected, true);
+      assert.equal(detected.nativeAndroidApk, true);
+      assert.equal(detected.version, '8.0.0');
+      assert.equal(detected.flagSecureActive, true);
+      assert.equal(detected.screenPinned, false);
+      assert.equal(detected.displayCount, 1);
+
+      // 4b. getSignedAndroidAttestation()
+      const signedMock = getSignedAndroidAttestation('sess-android-1', 'MBA800');
+      assert.equal(signedMock?.sessionId, 'sess-android-1');
+      assert.equal(signedMock?.pairingCode, 'MBA800');
+
+      // 4c. CompanionMonitorEngine native telemetry enrichment
+      const emittedTelemetry = [];
+      const emittedAlerts = [];
+      const socketFrames = [];
+      const mockSocket = {
+        send(type, payload) {
+          socketFrames.push({ type, payload });
+        },
+      };
+
+      engine = new CompanionMonitorEngine({
+        enableEdgeObjects: false,
+        captureIntervalMs: 60_000,
+        socket: mockSocket,
+        onTelemetry: (t) => emittedTelemetry.push(t),
+        onAlert: (a) => emittedAlerts.push(a),
+      });
+      await engine.start();
+
+      assert.ok(emittedTelemetry.length >= 1, 'Expected initial telemetry emission on engine.start()');
+      const firstFrame = emittedTelemetry[0];
+      assert.equal(firstFrame.nativeAndroidApk, true);
+      assert.equal(firstFrame.flagSecureActive, true);
+      assert.equal(firstFrame.screenPinned, false);
+      assert.equal(firstFrame.battery.supported, true);
+      assert.equal(firstFrame.battery.level, 84);
+      assert.equal(firstFrame.battery.charging, true);
+      assert.equal(firstFrame.wakeLockActive, true);
+      assert.equal(firstFrame.tiltDelta, 1.2);
+
+      // 4d. requestNativeScreenPinning() & stopNativeScreenPinning()
+      const pinRes = engine.requestNativeScreenPinning();
+      assert.equal(pinRes.supported, true);
+      assert.equal(pinRes.ok, true);
+      assert.equal(pinRes.screenPinned, true);
+      assert.equal(pinRequests, 1);
+      assert.equal(engine.screenPinned, true);
+      assert.equal(emittedTelemetry[emittedTelemetry.length - 1].screenPinned, true);
+
+      const directPinRes = requestNativeScreenPinning();
+      assert.equal(directPinRes.screenPinned, true);
+
+      const unpinRes = engine.stopNativeScreenPinning();
+      assert.equal(unpinRes.supported, true);
+      assert.equal(unpinRes.ok, true);
+      assert.equal(unpinRes.screenPinned, false);
+      assert.equal(unpinRequests, 1);
+      assert.equal(engine.screenPinned, false);
+
+      const directUnpinRes = stopNativeScreenPinning();
+      assert.equal(directUnpinRes.screenPinned, false);
+
+      // 4e. veritas-android-tamper CustomEvent -> immediate high-severity companion_app_backgrounded emission
+      mockWindow.dispatchEvent({
+        type: 'veritas-android-tamper',
+        detail: {
+          type: 'companion_app_backgrounded',
+          eventType: 'companion_app_backgrounded',
+          reason: 'user_leave_hint',
+          backgroundSwitchCount: 1,
+          multiWindowDetected: false,
+          displayCount: 1,
+          description: 'Candidate left VeritasProctor Companion via Home/Recents.',
+        },
+      });
+
+      const bgAlert = emittedAlerts.find((a) => a.eventType === 'companion_app_backgrounded');
+      assert.ok(bgAlert, 'Expected immediate companion_app_backgrounded alert on veritas-android-tamper event');
+      assert.equal(bgAlert.severity, 'high');
+      assert.equal(bgAlert.source, 'companion_cam');
+      assert.equal(bgAlert.metadata.nativeAndroidApk, true);
+      assert.equal(bgAlert.metadata.backgroundSwitchCount, 1);
+      assert.equal(bgAlert.metadata.reason, 'user_leave_hint');
+
+      const wsTamperAlert = socketFrames.find(
+        (f) => f.type === 'telemetry_alert' && f.payload?.eventType === 'companion_app_backgrounded'
+      );
+      assert.ok(wsTamperAlert, 'Expected companion_app_backgrounded alert relayed over WebSocket');
+
+      const lastTelemetry = emittedTelemetry[emittedTelemetry.length - 1];
+      assert.equal(lastTelemetry.status, 'backgrounded');
+      assert.equal(lastTelemetry.backgrounded, true);
+      assert.equal(lastTelemetry.backgroundSwitchCount, 1, 'Monotonic backgroundSwitchCount must remain >= 1 even if native poll lags');
+    } finally {
+      engine?.stop();
+      if (prevWindowDesc) {
+        Object.defineProperty(globalThis, 'window', prevWindowDesc);
+      } else {
+        delete globalThis.window;
+      }
+      if (prevDocumentDesc) {
+        Object.defineProperty(globalThis, 'document', prevDocumentDesc);
+      } else {
+        delete globalThis.document;
+      }
+    }
+  });
+});
+
 
 
 

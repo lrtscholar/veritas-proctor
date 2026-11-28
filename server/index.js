@@ -21,7 +21,7 @@ import { createExamsRouter } from './routes/exams.js';
 import { createSessionsRouter } from './routes/sessions.js';
 import { createProctorRouter } from './routes/proctor.js';
 import { createLtiRouter, getLtiJwks } from './routes/lti.js';
-import { createDownloadsRouter } from './routes/downloads.js';
+import { createDownloadsRouter, ANDROID_APK_PATH } from './routes/downloads.js';
 import { createAdminConfigRouter } from './routes/adminConfig.js';
 import { createMediaRouter } from './routes/media.js';
 import { createGradebookRouter } from './routes/gradebook.js';
@@ -330,7 +330,12 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
       localModelCount: manifest.localModelCount,
       webrtcSignaling: true,
       auditChainEnabled: true,
-      downloadableAgents: { extension: true, desktopAgent: true },
+      downloadableAgents: {
+        extension: true,
+        desktopAgent: true,
+        androidApk: fs.existsSync(ANDROID_APK_PATH),
+        mobilePwa: true,
+      },
       companionGraceMs: wsHub.companionGraceMs,
       rateLimitingEnabled: process.env.VERITAS_DISABLE_RATE_LIMIT !== '1',
       llmMode: getLlmMode(),
@@ -383,8 +388,47 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
     );
   }
 
-  // Production single-server SPA serving from client/dist if built
+  // Serve installable PWA manifest, service worker, and icons (preferring client/dist, falling back to client/public)
   const clientDistDir = path.join(PROJECT_ROOT, 'client', 'dist');
+  const clientPublicDir = path.join(PROJECT_ROOT, 'client', 'public');
+  const resolvePwaAsset = (relPath) => {
+    const distCandidate = path.join(clientDistDir, relPath);
+    if (fs.existsSync(distCandidate)) return distCandidate;
+    const pubCandidate = path.join(clientPublicDir, relPath);
+    if (fs.existsSync(pubCandidate)) return pubCandidate;
+    return null;
+  };
+
+  app.get('/manifest.webmanifest', (_req, res, next) => {
+    const file = resolvePwaAsset('manifest.webmanifest');
+    if (!file) return next();
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.sendFile(file);
+  });
+
+  app.get('/sw.js', (_req, res, next) => {
+    const file = resolvePwaAsset('sw.js');
+    if (!file) return next();
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    return res.sendFile(file);
+  });
+
+  const pwaIconsDir = fs.existsSync(path.join(clientDistDir, 'icons'))
+    ? path.join(clientDistDir, 'icons')
+    : path.join(clientPublicDir, 'icons');
+  if (fs.existsSync(pwaIconsDir)) {
+    app.use(
+      '/icons',
+      express.static(pwaIconsDir, {
+        maxAge: '30d',
+      })
+    );
+  }
+
+  // Production single-server SPA serving from client/dist if built
   const clientDistIndex = path.join(clientDistDir, 'index.html');
   if (fs.existsSync(clientDistIndex)) {
     app.use(express.static(clientDistDir));

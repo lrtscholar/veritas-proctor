@@ -1,0 +1,5 @@
+// Top-level Gradle build file for VeritasProctor Android Companion (Southern College MBA Edition)
+// Zero third-party runtime dependencies — pure Android SDK 35 Java project.
+plugins {
+    id 'com.android.application' version '8.7.2' apply false
+}
