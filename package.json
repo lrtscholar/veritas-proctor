@@ -1,0 +1,37 @@
+{
+  "name": "veritas-proctor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "VeritasProctor — Open-Source Edge-ONNX + Dual-Camera AI Exam Proctoring & MBA Assessment Platform for Institutions (Southern College Edition)",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:client": "vite --config client/vite.config.js",
+    "stage:wasm": "node scripts/stage-wasm.mjs",
+    "prebuild": "node scripts/stage-wasm.mjs",
+    "build": "vite build --config client/vite.config.js",
+    "start": "node server/index.js",
+    "pretest": "node scripts/stage-wasm.mjs",
+    "test": "node --test tests/*.test.js",
+    "ml:build": "python3 ml/train_decision_onnx.py"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "onnxruntime-node": "^1.21.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "^0.10.21",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "lucide-react": "^0.469.0",
+    "onnxruntime-web": "^1.21.0",
+    "playwright-core": "^1.65.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "vite": "^6.0.7"
+  }
+}

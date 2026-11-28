@@ -1,0 +1,80 @@
+# =============================================================================
+# VeritasProctor v2.0 — Production HTTPS Stack (Node 22 + Caddy 2 Automatic TLS)
+#
+# Required for real mobile companion smartphone camera & DeviceOrientation
+# gyroscope permissions (browsers enforce Secure Context / HTTPS).
+#
+# Usage:
+#   VERITAS_DOMAIN=exams.southerncollege.edu \
+#   VERITAS_JWT_SECRET="$(openssl rand -hex 32)" \
+#   docker compose up -d --build
+# =============================================================================
+
+services:
+  veritas-proctor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: veritas-proctor
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      VERITAS_DB_PATH: /app/server/data/veritas.db
+      VERITAS_LTI_KEY_PATH: /app/server/data/lti-rs256-keypair.json
+      VERITAS_JWT_SECRET: ${VERITAS_JWT_SECRET:-southern-college-mba-change-me-in-prod}
+      VERITAS_ENFORCE_SEB: ${VERITAS_ENFORCE_SEB:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - veritas_data:/app/server/data
+    expose:
+      - "3001"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - veritas-net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: veritas-caddy
+    restart: unless-stopped
+    depends_on:
+      veritas-proctor:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      VERITAS_DOMAIN: ${VERITAS_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - veritas-net
+
+volumes:
+  veritas_data:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local
+
+networks:
+  veritas-net:
+    driver: bridge

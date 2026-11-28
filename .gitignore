@@ -1,0 +1,9 @@
+node_modules/
+client/dist/
+client/public/ort/
+client/public/mediapipe/
+server/data/*.db*
+server/data/*.json
+.env
+.DS_Store
+*.log

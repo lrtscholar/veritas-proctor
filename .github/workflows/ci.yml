@@ -1,0 +1,42 @@
+name: VeritasProctor CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-and-test:
+    name: Build, Stage WASM & Integration Security Suite (Node 22 + Python 3.12)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python NumPy (for ONNX / ML verification)
+        run: python -m pip install --upgrade pip && pip install numpy
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Stage ONNX Runtime & MediaPipe WASM assets
+        run: node scripts/stage-wasm.mjs
+
+      - name: Build production Vite SPA
+        run: npm run build
+
+      - name: Run Integration, ONNX Parity & Exam Security Red-Team Tests
+        run: node --test tests/integration.test.js

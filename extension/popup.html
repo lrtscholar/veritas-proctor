@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeritasProctor Browser Guard</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="guard-shell">
+    <header class="guard-header">
+      <div class="brand-row">
+        <div class="crest" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
+            <path d="M12 2L4 5.5V11.8C4 16.9 7.4 21.4 12 22.8C16.6 21.4 20 16.9 20 11.8V5.5L12 2Z" stroke="#E4CFA3" stroke-width="1.8" fill="rgba(169,124,40,0.2)"/>
+            <path d="M8.5 11.8L11 14.3L15.8 9.2" stroke="#F7F5F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>VeritasProctor Browser Guard</h1>
+          <p class="subtitle">Southern College &middot; School of Business</p>
+        </div>
+        <span class="version-pill">v4.0.0</span>
+      </div>
+
+      <div id="statusBanner" class="status-banner status-standby">
+        <span class="status-dot" id="statusDot"></span>
+        <div class="status-copy">
+          <strong id="statusTitle">Checking environment&hellip;</strong>
+          <span id="statusDetail">Auditing tabs, displays, and installed extensions</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="guard-body">
+      <section class="metrics-grid" aria-label="Browser Environment Telemetry">
+        <div class="metric-card" id="cardTabs">
+          <span class="metric-label">Open Tabs</span>
+          <strong class="metric-value" id="valTabs">&mdash;</strong>
+          <span class="metric-sub" id="subTabs">Scanning</span>
+        </div>
+        <div class="metric-card" id="cardWindows">
+          <span class="metric-label">Windows</span>
+          <strong class="metric-value" id="valWindows">&mdash;</strong>
+          <span class="metric-sub" id="subWindows">Single window</span>
+        </div>
+        <div class="metric-card" id="cardDisplays">
+          <span class="metric-label">Displays</span>
+          <strong class="metric-value" id="valDisplays">&mdash;</strong>
+          <span class="metric-sub" id="subDisplays">Primary only</span>
+        </div>
+        <div class="metric-card" id="cardFocus">
+          <span class="metric-label">Focus Integrity</span>
+          <strong class="metric-value" id="valFocus">&mdash;</strong>
+          <span class="metric-sub" id="subFocus">0 focus losses</span>
+        </div>
+      </section>
+
+      <section class="audit-section">
+        <div class="section-head">
+          <h2>Prohibited Tabs Audit</h2>
+          <span class="count-badge badge-clear" id="badgeBannedTabs">0 flagged</span>
+        </div>
+        <div id="bannedTabsList" class="audit-list">
+          <div class="audit-clear">Running policy verification&hellip;</div>
+        </div>
+      </section>
+
+      <section class="audit-section">
+        <div class="section-head">
+          <h2>Installed Extensions Audit</h2>
+          <span class="count-badge badge-clear" id="badgeBannedExts">0 flagged</span>
+        </div>
+        <div id="bannedExtsList" class="audit-list">
+          <div class="audit-clear">Checking active browser extensions&hellip;</div>
+        </div>
+      </section>
+
+      <section class="attestation-bar">
+        <div class="attestation-row">
+          <span class="attestation-label">SHA-256 Attestation</span>
+          <button type="button" id="btnRefresh" class="btn-refresh">Re-Audit</button>
+        </div>
+        <code id="attestationDigest" class="digest-code">Computing digest&hellip;</code>
+      </section>
+    </main>
+
+    <footer class="privacy-footer">
+      <svg class="lock-icon" viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true">
+        <rect x="4" y="9" width="12" height="8" rx="2" stroke="#0F2342" stroke-width="1.6"/>
+        <path d="M7 9V6.5C7 4.84 8.34 3.5 10 3.5C11.66 3.5 13 4.84 13 6.5V9" stroke="#0F2342" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      <p>
+        <strong>Privacy Guarantee:</strong> Active only during proctored exams; zero background browsing history collected.
+      </p>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

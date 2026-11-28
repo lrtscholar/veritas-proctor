@@ -1,0 +1,3569 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Clock,
+  Flag,
+  Calculator,
+  MessageSquare,
+  ChevronLeft,
+  ChevronRight,
+  CheckCircle2,
+  Send,
+  AlertTriangle,
+  ShieldCheck,
+  Award,
+  ArrowRight,
+  BookOpen,
+  Coffee,
+  KeyRound,
+  RefreshCw,
+  VideoOff,
+  Scale,
+  ScanFace,
+  ShieldAlert,
+  FileText,
+} from 'lucide-react';
+import {
+  ACCOMMODATION_PRESETS,
+  STRICTNESS_PROFILES,
+  RISK_CLASS_LABELS,
+} from '@shared/constants.js';
+import {
+  api,
+  VeritasSocket,
+  getClientFingerprint,
+  setSessionLease,
+  clearSessionLease,
+} from '../engines/apiClient.js';
+import { OnnxDecisionEngine, TemporalRiskAggregator } from '../engines/onnxDecisionEngine.js';
+import { VisionProctoringEngine } from '../engines/visionEngine.js';
+import { AudioMonitorEngine } from '../engines/audioEngine.js';
+import { BrowserIntegrityGuard, evaluateAnswerLatency } from '../engines/browserGuard.js';
+import { DeterministicTelemetryCollector } from '../engines/telemetryCollector.js';
+import { offlineSyncQueue } from '../engines/offlineQueue.js';
+import OnboardingWizard from '../components/OnboardingWizard.jsx';
+import LiveTelemetryHud from '../components/LiveTelemetryHud.jsx';
+import FinancialCalculator from '../components/FinancialCalculator.jsx';
+import ProctorChatDrawer from '../components/ProctorChatDrawer.jsx';
+import ForensicWatermarkOverlay from '../components/ForensicWatermarkOverlay.jsx';
+import SpreadsheetQuestion from '../components/SpreadsheetQuestion.jsx';
+import EssayQuestion from '../components/EssayQuestion.jsx';
+
+const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+function countTextWords(text) {
+  const trimmed = String(text || '').trim();
+  return trimmed ? trimmed.split(/\s+/).filter(Boolean).length : 0;
+}
+
+function isQuestionAnswered(question, ans) {
+  if (!question || ans === undefined || ans === null) return false;
+  const qType = String(question.type || 'mcq').toLowerCase();
+  if (qType === 'essay') {
+    const text = typeof ans === 'string' ? ans : (ans?.essayText ?? ans?.text ?? '');
+    return String(text).trim().length > 0;
+  }
+  if (qType === 'spreadsheet') {
+    const cells = ans?.spreadsheetCells || ans?.cells || (typeof ans === 'object' ? ans : {});
+    if (!cells || typeof cells !== 'object') return false;
+    return Object.values(cells).some((v) => v !== null && v !== undefined && String(v).trim() !== '');
+  }
+  return ans !== undefined && ans !== null && ans !== '';
+}
+
+function getQuestionDisplayOptions(question) {
+  if (!question) return [];
+  if (Array.isArray(question.displayOptions) && question.displayOptions.length > 0) {
+    return question.displayOptions.map((opt, idx) => ({
+      displayIndex: opt.displayIndex ?? idx,
+      canonicalIndex: opt.canonicalIndex ?? idx,
+      text: opt.text ?? '',
+    }));
+  }
+  const raw = Array.isArray(question.options) ? question.options : [];
+  const canonMap = Array.isArray(question.optionCanonicalMap) ? question.optionCanonicalMap : null;
+  return raw.map((text, idx) => ({
+    displayIndex: idx,
+    canonicalIndex: canonMap && canonMap[idx] !== undefined ? Number(canonMap[idx]) : idx,
+    text,
+  }));
+}
+
+function formatCountdown(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function createSyntheticPrimaryFrame(trustScore, riskLevel, label) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 360;
+  canvas.height = 225;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#111B2B';
+  ctx.fillRect(0, 0, 360, 225);
+  ctx.strokeStyle = riskLevel === 'LOW' ? '#2FA36B' : riskLevel === 'ELEVATED' ? '#D68E2E' : '#D94343';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, 340, 205);
+  ctx.fillStyle = '#F7F5F0';
+  ctx.font = '600 13px monospace';
+  ctx.fillText(`PRIMARY CAM (SIM) · TRUST ${trustScore}`, 22, 36);
+  ctx.fillStyle = '#B8C6D8';
+  ctx.font = '12px Inter, sans-serif';
+  ctx.fillText(label || 'Edge-ONNX Simulation Telemetry Active', 22, 118);
+  ctx.font = '11px monospace';
+  ctx.fillText(new Date().toLocaleTimeString(), 22, 198);
+  return canvas.toDataURL('image/jpeg', 0.65);
+}
+
+function countQuestionWords(question) {
+  if (!question) return 45;
+  const stem = String(question.stem || question.prompt || question.text || '').trim();
+  const opts = Array.isArray(question.options)
+    ? question.options.map((o) => String(o || '')).join(' ')
+    : '';
+  const combined = `${stem} ${opts}`.trim();
+  return combined ? combined.split(/\s+/).filter(Boolean).length : 45;
+}
+
+function extractCompactDeterministicMetrics(snapshot) {
+  if (!snapshot) return null;
+  const win = snapshot.windowFocus || {};
+  const gaze = snapshot.gaze || {};
+  const cur = snapshot.cursor || {};
+  const att = snapshot.environmentAttestation || {};
+  const inf = snapshot.inference || {};
+  const caus = snapshot.causality || {};
+  return {
+    activeDutyCyclePct: Number(win.activeDutyCyclePct ?? 100),
+    blurCount: Number(win.blurCount ?? 0),
+    longestBlurMs: Number(win.longestBlurMs ?? 0),
+    onScreenFocusPct: Number(gaze.onScreenFocusPct ?? 100),
+    gazeEntropyBits: Number(gaze.gazeEntropyBits ?? 0),
+    cursorExitCount: Number(cur.cursorExitCount ?? 0),
+    cursorOutsidePct: Number(cur.cursorOutsidePct ?? 0),
+    edgeBiasRatio: Number(cur.edgeBiasRatio ?? 0),
+    dominantExitEdge: cur.dominantExitEdge || null,
+    postLeaveAnswerFlips: Number(caus.postLeaveAnswerFlips ?? 0),
+    suspiciousPostLeaveSelections: Number(caus.suspiciousPostLeaveSelections ?? 0),
+    behavioralAnomalyScore: Number(inf.behavioralAnomalyScore ?? 0),
+    riskTier: inf.riskTier || 'LOW',
+    extensionConnected: Boolean(att.extensionConnected),
+    extensionVersion: att.extensionVersion || null,
+    desktopAgentConnected: Boolean(att.desktopAgentConnected),
+    desktopAgentVersion: att.desktopAgentVersion || null,
+    bannedExtensions: Array.isArray(att.bannedExtensions) ? att.bannedExtensions : [],
+    suspiciousProcesses: Array.isArray(att.suspiciousProcesses) ? att.suspiciousProcesses : [],
+  };
+}
+
+function buildServerTelemetryPayload(snapshot) {
+  if (!snapshot) return null;
+  const gaze = snapshot.gaze || {};
+  const win = snapshot.windowFocus || {};
+  const cur = snapshot.cursor || {};
+  const caus = snapshot.causality || {};
+  const att = snapshot.environmentAttestation || {};
+  const rawQuestions =
+    snapshot.questions && typeof snapshot.questions === 'object'
+      ? Object.values(snapshot.questions)
+      : [];
+
+  const questionTimeline = rawQuestions.map((q) => {
+    const changes = Array.isArray(q.answerChanges) ? q.answerChanges : [];
+    let postLeaveFlips = 0;
+    let minAfterLeaveMs = null;
+    for (const c of changes) {
+      if (c?.suspiciousPostLeave) {
+        if (c.isAnswerFlip) postLeaveFlips += 1;
+        const delays = [c.msSinceLastBlur, c.msSinceLastCursorExit, c.msSinceLastOffScreenGaze]
+          .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
+          .map((v) => Number(v));
+        if (delays.length > 0) {
+          const best = Math.min(...delays);
+          if (minAfterLeaveMs === null || best < minAfterLeaveMs) {
+            minAfterLeaveMs = best;
+          }
+        }
+      }
+    }
+
+    return {
+      questionId: q.questionId,
+      topic: q.topic || null,
+      difficulty: q.difficulty || 'medium',
+      wordCount: Number(q.wordCount || 0),
+      totalDwellMs: Number(q.totalDwellMs || 0),
+      firstReadToAnswerMs:
+        q.firstReadToAnswerMs !== null && q.firstReadToAnswerMs !== undefined
+          ? Number(q.firstReadToAnswerMs)
+          : Number(q.totalDwellMs || 0),
+      answerChangesCount: changes.length,
+      impliedWpm: Number(q.impliedWpm || 0),
+      gazeOffScreenMs: Number(q.gazeOffScreenMs || 0),
+      cursorOutMs: Number(q.cursorOutMs || 0),
+      windowBlurMs: Number(q.windowBlurMs || 0),
+      audioSpeechMs: Number(q.audioSpeechMs || 0),
+      calculatorMs: Number(q.calculatorMs || 0),
+      selectedOption: q.currentAnswer !== undefined ? q.currentAnswer : null,
+      postLeaveAnswerFlips: postLeaveFlips,
+      postLeaveAnswerFlip:
+        postLeaveFlips > 0 || (minAfterLeaveMs !== null && minAfterLeaveMs <= 6000),
+      selectedAfterLeaveMs: minAfterLeaveMs,
+    };
+  });
+
+  return {
+    version: snapshot.version || '4.0.0',
+    capturedAt: snapshot.capturedAt || new Date().toISOString(),
+    eyeFocus: {
+      heatmapMs: Array.isArray(gaze.heatmapMs) ? gaze.heatmapMs : [],
+      offScreenMs: gaze.offScreenMs || { left: 0, right: 0, top: 0, bottom: 0 },
+      onScreenMs: Number(gaze.onScreenFocusMs ?? 0),
+      onScreenFocusPct: Number(gaze.onScreenFocusPct ?? 100),
+      saccadesPerMinute: Number(gaze.saccadesPerMinute ?? 0),
+      saccadeCount: Number(gaze.saccadeOutCount ?? 0),
+      gazeEntropyBits: Number(gaze.gazeEntropyBits ?? 0),
+    },
+    windowActivity: {
+      mainWindowActiveMs: Number(win.mainWindowActiveMs ?? 0),
+      mainWindowBlurredMs: Number(win.mainWindowBlurredMs ?? 0),
+      tabHiddenMs: Number(win.tabHiddenMs ?? 0),
+      activeDutyCyclePct: Number(win.activeDutyCyclePct ?? 100),
+      blurCount: Number(win.blurCount ?? 0),
+      longestBlurMs: Number(win.longestBlurMs ?? 0),
+      blurEvents: Array.isArray(win.blurEvents) ? win.blurEvents : [],
+    },
+    cursor: {
+      ...cur,
+      suspiciousPostLeaveSelections: Number(caus.suspiciousPostLeaveSelections ?? 0),
+    },
+    causality: caus,
+    suspiciousPostLeaveSelections: Number(caus.suspiciousPostLeaveSelections ?? 0),
+    postLeaveAnswerFlips: Number(caus.postLeaveAnswerFlips ?? 0),
+    questionTimeline,
+    environment: {
+      extensionConnected: Boolean(att.extensionConnected),
+      extensionVersion: att.extensionVersion || null,
+      desktopAgentConnected: Boolean(att.desktopAgentConnected),
+      desktopAgentVersion: att.desktopAgentVersion || null,
+      attestationVerified: Boolean(att.extensionConnected || att.desktopAgentConnected),
+      openTabCount: Number(att.openTabCount ?? 1),
+      openWindowCount: Number(att.openWindowCount ?? 1),
+      displayCount: Number(att.displayCount ?? 1),
+      bannedExtensions: Array.isArray(att.bannedExtensions) ? att.bannedExtensions : [],
+      suspiciousProcesses: Array.isArray(att.suspiciousProcesses) ? att.suspiciousProcesses : [],
+      lastAttestedAt: att.lastAttestationTs
+        ? new Date(att.lastAttestationTs).toISOString()
+        : null,
+      attestationSignature: att.attestationSignature || null,
+    },
+    totals: snapshot.totals || {},
+    inference: snapshot.inference || null,
+  };
+}
+
+export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [session, setSession] = useState(null);
+  const [exam, setExam] = useState(null);
+  const [questions, setQuestions] = useState([]);
+  const [studentUser, setStudentUser] = useState(currentUser);
+
+  // Exam Progress State
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [answers, setAnswers] = useState({});
+  const [flagged, setFlagged] = useState({});
+  const [remainingSec, setRemainingSec] = useState(3600);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
+  const [submissionResult, setSubmissionResult] = useState(null);
+
+  // UI Drawers & Live Pop-In (Chat + WebRTC Video)
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const [intervention, setIntervention] = useState(null);
+  const [webrtcCall, setWebrtcCall] = useState(null);
+  const [watermarkInspectMode, setWatermarkInspectMode] = useState(false);
+
+  // Hardware & Edge AI Telemetry State
+  const [mediaStream, setMediaStream] = useState(null);
+  const [demoHardwareMode, setDemoHardwareMode] = useState(false);
+  const [showOverlay, setShowOverlay] = useState(true);
+  const [loadedModels, setLoadedModels] = useState(null);
+  const [onnxStatus, setOnnxStatus] = useState({ ready: false, backend: 'initializing' });
+  const [onnxResult, setOnnxResult] = useState({
+    trustScore: 98,
+    riskLevel: 'LOW',
+    dominantRisk: 'benign',
+    probabilities: { benign: 0.98 },
+    attentionWeights: new Array(30).fill(1 / 30),
+    peakSecondOffset: 29,
+    peakSecondsAgo: 0,
+    cheatBenchState: 'benign',
+    modelArch: 'tcn-attention-30x24',
+    latencyMs: 1.2,
+  });
+  const [visionStats, setVisionStats] = useState(null);
+  const [audioStats, setAudioStats] = useState({
+    level: 0,
+    speechActive: false,
+    lipsyncMismatch: false,
+    sileroProb: null,
+    speakerVoiceprintDrift: 0,
+    secondSpeakerDetected: false,
+    voiceprintEnrolled: false,
+    vadEngine: 'spectral-vad',
+    micHealth: 'ok',
+  });
+  const [offlineStatus, setOfflineStatus] = useState(() => offlineSyncQueue.getStatus());
+  const [companionConnected, setCompanionConnected] = useState(false);
+  const [companionReconnecting, setCompanionReconnecting] = useState(false);
+  const [companionGraceMs, setCompanionGraceMs] = useState(12000);
+  const [companionBattery, setCompanionBattery] = useState(null);
+  const [companionThumbnail, setCompanionThumbnail] = useState(null);
+  const [companionTilt, setCompanionTilt] = useState(0);
+  const [yoloStatus, setYoloStatus] = useState('');
+  const [accommodationKey, setAccommodationKey] = useState('none');
+  const [gazeCalibrated, setGazeCalibrated] = useState(false);
+
+  // v3.0 Lease Lock, Hardware Auto-Healing, Supervised Break & Due-Process Appeal State
+  const [leaseConflict, setLeaseConflict] = useState(null);
+  const [recoveringLease, setRecoveringLease] = useState(false);
+  const [securityNotice, setSecurityNotice] = useState('');
+  const [hardwareIssue, setHardwareIssue] = useState(null);
+  const [reconnectingHardware, setReconnectingHardware] = useState(false);
+  const [breakBusy, setBreakBusy] = useState(false);
+  const [breakElapsedSec, setBreakElapsedSec] = useState(0);
+  const [appealStatement, setAppealStatement] = useState('');
+  const [appealSubmitting, setAppealSubmitting] = useState(false);
+  const [appealError, setAppealError] = useState('');
+  const [submittedAppeal, setSubmittedAppeal] = useState(null);
+
+  // v4.0 Deterministic Behavioral Forensics Telemetry State
+  const [deterministicMetrics, setDeterministicMetrics] = useState({
+    activeDutyCyclePct: 100,
+    blurCount: 0,
+    longestBlurMs: 0,
+    onScreenFocusPct: 100,
+    gazeEntropyBits: 0,
+    cursorExitCount: 0,
+    cursorOutsidePct: 0,
+    edgeBiasRatio: 0,
+    dominantExitEdge: null,
+    postLeaveAnswerFlips: 0,
+    suspiciousPostLeaveSelections: 0,
+    behavioralAnomalyScore: 0,
+    riskTier: 'LOW',
+    extensionConnected: false,
+    extensionVersion: null,
+    desktopAgentConnected: false,
+    desktopAgentVersion: null,
+    bannedExtensions: [],
+    suspiciousProcesses: [],
+  });
+
+  // Refs for persistent engines
+  const videoRef = useRef(null);
+  const breakVideoRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
+  const onnxEngineRef = useRef(null);
+  const aggregatorRef = useRef(null);
+  const visionEngineRef = useRef(null);
+  const audioEngineRef = useRef(null);
+  const browserGuardRef = useRef(null);
+  if (!browserGuardRef.current) {
+    browserGuardRef.current = new BrowserIntegrityGuard({});
+  }
+  const telemetryCollectorRef = useRef(null);
+  if (!telemetryCollectorRef.current) {
+    telemetryCollectorRef.current = new DeterministicTelemetryCollector({ sessionId });
+  }
+  const calcOpenRef = useRef(false);
+  const calcOpenedAtRef = useRef(null);
+  const socketRef = useRef(null);
+  const questionEnterTsRef = useRef(Date.now());
+  const lastAlertTsRef = useRef(0);
+  const chatOpenRef = useRef(false);
+  const onnxResultRef = useRef(onnxResult);
+  const visionStatsRef = useRef(visionStats);
+  const audioStatsRef = useRef(audioStats);
+  const sessionStatusRef = useRef(null);
+  const submitExamRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const showOverlayRef = useRef(showOverlay);
+  const intentionalStreamStopRef = useRef(false);
+  const reconnectHardwareRef = useRef(null);
+
+  // Refs for WebRTC Callee RTCPeerConnection
+  const rtcPcRef = useRef(null);
+  const rtcCallIdRef = useRef(null);
+  const rtcPendingOfferRef = useRef(null);
+  const rtcPendingIceRef = useRef([]);
+  const rtcOwnedStreamRef = useRef(null);
+  const answersRef = useRef(answers);
+  const spreadsheetSyncTimerRef = useRef(null);
+  const pendingSpreadsheetPayloadRef = useRef(null);
+  const lastSavedDwellTsRef = useRef(Date.now());
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+
+  useEffect(() => {
+    chatOpenRef.current = chatOpen;
+  }, [chatOpen]);
+
+  useEffect(() => {
+    showOverlayRef.current = showOverlay;
+  }, [showOverlay]);
+
+  useEffect(() => {
+    onnxResultRef.current = onnxResult;
+  }, [onnxResult]);
+
+  useEffect(() => {
+    visionStatsRef.current = visionStats;
+  }, [visionStats]);
+
+  useEffect(() => {
+    audioStatsRef.current = audioStats;
+  }, [audioStats]);
+
+  useEffect(() => {
+    mediaStreamRef.current = mediaStream;
+  }, [mediaStream]);
+
+  useEffect(() => {
+    sessionStatusRef.current = session?.status || null;
+  }, [session?.status]);
+
+  useEffect(() => {
+    calcOpenRef.current = calcOpen;
+  }, [calcOpen]);
+
+  // v4.0 Reset DeterministicTelemetryCollector cleanly if sessionId changes & stop on unmount
+  useEffect(() => {
+    const existing = telemetryCollectorRef.current;
+    if (existing && existing.sessionId !== sessionId) {
+      existing.stop();
+      telemetryCollectorRef.current = new DeterministicTelemetryCollector({ sessionId });
+    } else if (existing) {
+      existing.sessionId = sessionId;
+    }
+    return () => {
+      telemetryCollectorRef.current?.stop?.();
+    };
+  }, [sessionId]);
+
+  const refreshDeterministicHud = useCallback(() => {
+    const collector = telemetryCollectorRef.current;
+    if (!collector) return null;
+    const snap = collector.getSnapshot();
+    const compact = extractCompactDeterministicMetrics(snap);
+    if (compact) setDeterministicMetrics(compact);
+    return snap;
+  }, []);
+
+  const syncTelemetrySummary = useCallback(
+    async (explicitSnapshot = null) => {
+      const sid = session?.id || sessionId;
+      if (!sid) return null;
+      const collector = telemetryCollectorRef.current;
+      const snap = explicitSnapshot || collector?.getSnapshot?.();
+      if (!snap) return null;
+      const payload = buildServerTelemetryPayload(snap);
+      if (!payload) return null;
+      try {
+        return await api.post(`/api/sessions/${encodeURIComponent(sid)}/telemetry-summary`, payload);
+      } catch {
+        // Gracefully ignore transient offline errors; next 15s cycle or pre-submit sync will push
+        return null;
+      }
+    },
+    [session?.id, sessionId]
+  );
+
+  // v4.0 Lifecycle: Start DeterministicTelemetryCollector ONLY when session is in_progress
+  // (automatically stops during on_break / paused / submitted / terminated / unmount)
+  useEffect(() => {
+    const collector = telemetryCollectorRef.current;
+    if (!collector || !session?.id) return;
+
+    if (session.status !== 'in_progress') {
+      collector.stop();
+      return;
+    }
+
+    collector.sessionId = session.id;
+    collector.start();
+
+    // Update exam content DOM bounding box for accurate on-content gaze focus
+    const cardEl = document.querySelector('.question-card');
+    if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
+      collector.setExamContentRect(cardEl.getBoundingClientRect());
+    }
+
+    refreshDeterministicHud();
+
+    // Refresh HUD metrics smoothly every 2s & sync summary to backend every 15s
+    const hudTimer = setInterval(() => {
+      if (sessionStatusRef.current === 'in_progress') {
+        refreshDeterministicHud();
+      }
+    }, 2000);
+
+    const syncTimer = setInterval(() => {
+      if (sessionStatusRef.current === 'in_progress') {
+        syncTelemetrySummary();
+      }
+    }, 15000);
+
+    return () => {
+      clearInterval(hudTimer);
+      clearInterval(syncTimer);
+      collector.stop();
+    };
+  }, [session?.id, session?.status, refreshDeterministicHud, syncTelemetrySummary]);
+
+  // v4.0 Track active question entry whenever currentIdx or questions changes
+  useEffect(() => {
+    if (session?.status !== 'in_progress') return;
+    const q = questions[currentIdx];
+    const collector = telemetryCollectorRef.current;
+    if (!q?.id || !collector) return;
+
+    collector.enterQuestion(q.id, {
+      wordCount: countQuestionWords(q),
+      difficulty: q.difficulty || 'medium',
+      topic: q.topic || null,
+    });
+
+    const cardEl = document.querySelector('.question-card');
+    if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
+      collector.setExamContentRect(cardEl.getBoundingClientRect());
+    }
+    refreshDeterministicHud();
+  }, [currentIdx, questions, session?.status, refreshDeterministicHud]);
+
+  // v4.0 Track Financial Calculator & Scratchpad dwell duration per active question
+  useEffect(() => {
+    if (session?.status !== 'in_progress') {
+      calcOpenedAtRef.current = null;
+      return;
+    }
+    if (calcOpen) {
+      calcOpenedAtRef.current = Date.now();
+      return () => {
+        if (calcOpenedAtRef.current) {
+          const deltaMs = Math.max(0, Date.now() - calcOpenedAtRef.current);
+          if (deltaMs > 0) {
+            telemetryCollectorRef.current?.recordCalculatorUsage?.(deltaMs);
+          }
+          calcOpenedAtRef.current = null;
+        }
+      };
+    }
+    calcOpenedAtRef.current = null;
+  }, [calcOpen, session?.status]);
+
+  // 1. Load Session Details
+  useEffect(() => {
+    let active = true;
+    async function fetchSession() {
+      setLoading(true);
+      setError('');
+      try {
+        const res = await api.get(`/api/sessions/${encodeURIComponent(sessionId)}?role=student`);
+        if (!active) return;
+        const rawSess = res?.session || res;
+        let sess = {
+          ...rawSess,
+          qrDataUrl: res?.qrDataUrl || rawSess?.qrDataUrl || rawSess?.qr_data_url || '',
+          companionUrl: res?.companionUrl || rawSess?.companionUrl || '',
+          visualWatermark: res?.visualWatermark || rawSess?.visualWatermark || null,
+        };
+        const ex = res?.exam || sess?.exam || null;
+        const usr = res?.user || sess?.user || currentUser;
+        const qs = res?.questions || ex?.questions || [];
+        const chats = res?.chatMessages || res?.chat_messages || sess?.chatMessages || [];
+
+        setExam(ex);
+        setStudentUser(usr);
+        setQuestions(Array.isArray(qs) ? qs : []);
+        setChatMessages(Array.isArray(chats) ? chats : []);
+        setCompanionConnected(Boolean(sess?.companionConnected ?? sess?.companion_connected));
+        if (sess?.companionStatus?.status === 'reconnecting') {
+          setCompanionReconnecting(true);
+          if (sess?.companionStatus?.graceMs) setCompanionGraceMs(sess.companionStatus.graceMs);
+        }
+        if (sess?.companionStatus?.battery && sess.companionStatus.battery.level != null) {
+          setCompanionBattery(sess.companionStatus.battery);
+        }
+        if (sess?.deviceDiagnostics?.gazeCalibrated) {
+          setGazeCalibrated(true);
+        }
+        if (sess?.studentAppeal) {
+          setSubmittedAppeal(sess.studentAppeal);
+        }
+
+        // Restore saved canonical answers if resuming
+        const savedAns = sess?.answers || sess?.answers_json || {};
+        if (savedAns && typeof savedAns === 'object') {
+          setAnswers(savedAns);
+        }
+
+        // Resolve accommodation preset
+        const sessAcc = sess?.onboarding?.accommodations || usr?.accommodations;
+        const accId =
+          (typeof sessAcc === 'string' ? sessAcc : sessAcc?.preset || sessAcc?.id) || 'none';
+        const validAcc = ACCOMMODATION_PRESETS[accId] ? accId : 'none';
+        setAccommodationKey(validAcc);
+
+        // v3.0 Server-Authoritative Clock initialization (zero pause loss!)
+        let resolvedClock = res?.serverClock || null;
+        const applyServerClock = (clockObj) => {
+          if (clockObj?.remainingSec != null && Number.isFinite(Number(clockObj.remainingSec))) {
+            setRemainingSec(Math.max(0, Math.floor(Number(clockObj.remainingSec))));
+            return true;
+          }
+          return false;
+        };
+
+        // v3.0 Single-Active-Session Lease Claim / Crash Recovery on active reload
+        if (['in_progress', 'paused', 'on_break'].includes(sess?.status)) {
+          try {
+            const leaseRes = await api.post(`/api/sessions/${encodeURIComponent(sessionId)}/lease`, {
+              clientFingerprint: getClientFingerprint(),
+            });
+            if (!active) return;
+            if (leaseRes?.leaseToken) {
+              setSessionLease(sessionId, leaseRes.leaseToken);
+            }
+            if (leaseRes?.session) {
+              sess = {
+                ...sess,
+                ...leaseRes.session,
+                qrDataUrl: sess.qrDataUrl,
+                companionUrl: sess.companionUrl,
+                visualWatermark: sess.visualWatermark,
+              };
+            }
+            if (leaseRes?.serverClock) {
+              resolvedClock = leaseRes.serverClock;
+            }
+          } catch (leaseErr) {
+            if (!active) return;
+            if (
+              leaseErr?.status === 409 &&
+              (leaseErr?.data?.code === 'CONCURRENT_SESSION_CONFLICT' ||
+                leaseErr?.data?.code === 'STALE_SESSION_LEASE')
+            ) {
+              setLeaseConflict({
+                code: leaseErr.data.code,
+                mode: 'lease',
+                message:
+                  leaseErr.data.error ||
+                  'Another browser window currently holds the active lease for this examination session.',
+              });
+            }
+          }
+        }
+
+        setSession(sess);
+
+        if (!applyServerClock(resolvedClock)) {
+          const baseMins = ex?.durationMinutes ?? ex?.duration_minutes ?? 60;
+          const mult = ACCOMMODATION_PRESETS[validAcc]?.extraTimeMultiplier || 1.0;
+          const totalSec = Math.round(baseMins * 60 * mult);
+          if (sess?.startedAt || sess?.started_at) {
+            const pauseMs = Number(sess?.accumulatedPauseMs || 0);
+            const elapsed = Math.floor(
+              Math.max(0, Date.now() - new Date(sess.startedAt || sess.started_at).getTime() - pauseMs) / 1000
+            );
+            setRemainingSec(Math.max(0, totalSec - Math.max(0, elapsed)));
+          } else {
+            setRemainingSec(totalSec);
+          }
+        }
+
+        if (sess?.status === 'paused') {
+          setIntervention({
+            action: 'pause',
+            message: 'Your examination is currently paused by a Southern College live proctor.',
+          });
+        } else if (sess?.status === 'submitted' || sess?.status === 'terminated') {
+          setSubmissionResult({
+            scorePercent: sess.scorePercent ?? sess.score_percent ?? 0,
+            trustScore: sess.trustScore ?? sess.trust_score ?? 100,
+            riskLevel: sess.riskLevel ?? sess.risk_level ?? 'LOW',
+            adjudication: sess.llmAdjudication || sess.llm_adjudication || null,
+            status: sess.status,
+          });
+        }
+      } catch (err) {
+        if (!active) return;
+        setError(err?.message || 'Unable to load examination session.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    fetchSession();
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
+
+  // 2. Initialize ONNX Engine, Vision Engine, Shared Audio Engine & Offline Sync Queue early
+  useEffect(() => {
+    let mounted = true;
+    const onnx = new OnnxDecisionEngine();
+    onnxEngineRef.current = onnx;
+
+    onnx
+      .init()
+      .then((status) => {
+        if (!mounted) return;
+        setOnnxStatus({
+          ready: Boolean(status?.ready ?? true),
+          backend: status?.inferenceEngine || status?.backend || 'onnx-wasm',
+          modelArch: status?.modelArch || 'tcn-attention-30x24',
+        });
+      })
+      .catch(() => {
+        if (mounted) setOnnxStatus({ ready: true, backend: 'js-fallback', modelArch: 'tcn-attention-30x24' });
+      });
+
+    const vision = new VisionProctoringEngine();
+    visionEngineRef.current = vision;
+    vision
+      .init?.()
+      .then(() => {
+        if (mounted && vision.getLoadedModelsSummary) {
+          setLoadedModels(vision.getLoadedModelsSummary());
+        }
+      })
+      .catch(() => {});
+
+    const audio = new AudioMonitorEngine({});
+    audioEngineRef.current = audio;
+
+    // ExamSoft-Parity Offline Resilience Sync Queue
+    const unsubOffline = offlineSyncQueue.subscribe((st) => {
+      if (mounted) setOfflineStatus(st);
+    });
+    offlineSyncQueue.startAutoSync(api, { intervalMs: 3000 });
+
+    return () => {
+      mounted = false;
+      unsubOffline();
+      offlineSyncQueue.stopAutoSync();
+      onnx.dispose?.();
+      vision.dispose?.();
+      audio.dispose?.();
+      browserGuardRef.current?.stop?.();
+    };
+  }, []);
+
+  // Helper to emit Tier 2 TCN Temporal Attention + Biometric/Voiceprint state over WS
+  const emitTcnAttentionUpdate = useCallback((decision, vSnap = null, aSnap = null) => {
+    if (!decision || !socketRef.current) return;
+    const v = vSnap || visionStatsRef.current;
+    const a = aSnap || audioStatsRef.current;
+    socketRef.current.send(
+      'tcn_attention_update',
+      {
+        attentionWeights: decision.attentionWeights || new Array(30).fill(1 / 30),
+        peakSecondOffset: decision.peakSecondOffset ?? 29,
+        peakSecondsAgo: decision.peakSecondsAgo ?? 0,
+        cheatBenchState: decision.cheatBenchState || 'benign',
+        trustScore: decision.trustScore ?? 98,
+        riskLevel: decision.riskLevel || 'LOW',
+        dominantRisk: decision.dominantRisk || 'benign',
+        probabilities: decision.probabilities || {},
+        modelArch: decision.modelArch || 'tcn-attention-30x24',
+        liveness: v?.liveness || null,
+        biometric: v?.biometric || null,
+        lighting: v?.lighting || null,
+        audio: a
+          ? {
+              vadEngine: a.vadEngine || 'spectral-vad',
+              sileroProb: a.sileroProb ?? null,
+              voiceprintEnrolled: Boolean(a.voiceprintEnrolled),
+              speakerVoiceprintDrift: Number(a.speakerVoiceprintDrift ?? 0),
+              secondSpeakerDetected: Boolean(a.secondSpeakerDetected),
+            }
+          : null,
+      },
+      { queueIfDisconnected: false }
+    );
+  }, []);
+
+  // Helper to run Tier 2 30x24 TCN-Attention ONNX evaluation
+  const runOnnxEvaluation = useCallback(async () => {
+    const agg = aggregatorRef.current;
+    const onnx = onnxEngineRef.current;
+    if (!agg || !onnx) return null;
+    // Pass TemporalRiskAggregator directly so v2.0 OnnxDecisionEngine runs the [1, 30, 24] TCN + Attention graph
+    const res = onnx.evaluate ? await onnx.evaluate(agg) : await onnx.predict(agg.buildFeatureVector());
+    if (res) {
+      setOnnxResult(res);
+      setOnnxStatus((prev) => ({
+        ...prev,
+        ready: true,
+        backend: res.inferenceEngine || res.backend || prev.backend,
+        modelArch: res.modelArch || prev.modelArch,
+      }));
+    }
+    return res;
+  }, []);
+
+  // Helper to log & broadcast telemetry event through ExamSoft-Parity OfflineSyncQueue
+  const recordAndEmitEvent = useCallback(
+    async ({ source, eventType, severity = 'medium', confidence = 0.85, description, metadata = {}, snapshotData = null, decision = null }) => {
+      if (!session?.id) return;
+      const latestDecision = decision || onnxResultRef.current;
+      const payload = {
+        source,
+        eventType,
+        severity,
+        confidence,
+        description,
+        metadata,
+        snapshotData,
+        trustScore: latestDecision?.trustScore,
+        riskLevel: latestDecision?.riskLevel,
+        riskBreakdown: latestDecision?.probabilities,
+      };
+      try {
+        await offlineSyncQueue.sendOrEnqueueEvent(session.id, payload, api);
+      } catch {
+        socketRef.current?.send('telemetry_alert', payload);
+      }
+    },
+    [session?.id]
+  );
+
+  // WebRTC Callee Cleanup & Teardown Helper (never stops primary exam mediaStream!)
+  const cleanupWebrtcPeer = useCallback(() => {
+    if (rtcPcRef.current) {
+      try {
+        rtcPcRef.current.ontrack = null;
+        rtcPcRef.current.onicecandidate = null;
+        rtcPcRef.current.onconnectionstatechange = null;
+        rtcPcRef.current.close();
+      } catch {
+        // ignore
+      }
+      rtcPcRef.current = null;
+    }
+    if (rtcOwnedStreamRef.current) {
+      rtcOwnedStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      rtcOwnedStreamRef.current = null;
+    }
+    rtcPendingOfferRef.current = null;
+    rtcPendingIceRef.current = [];
+  }, []);
+
+  const handleHangupWebrtcCall = useCallback(
+    (notifyPeer = true, reasonMessage = 'Live Proctor Video Pop-In ended.') => {
+      const cid = rtcCallIdRef.current;
+      if (notifyPeer && cid && socketRef.current) {
+        socketRef.current.send('webrtc_hangup', { callId: cid, reason: 'student_hangup' });
+      }
+      cleanupWebrtcPeer();
+      rtcCallIdRef.current = null;
+      setWebrtcCall({
+        callId: null,
+        status: 'ended',
+        statusMessage: reasonMessage,
+        remoteStream: null,
+        localStream: null,
+      });
+      setTimeout(() => {
+        setWebrtcCall((prev) => (prev?.status === 'ended' ? null : prev));
+      }, 4500);
+    },
+    [cleanupWebrtcPeer]
+  );
+
+  const handleAcceptWebrtcCall = useCallback(async () => {
+    const cid = rtcCallIdRef.current;
+    if (!cid) return;
+
+    if (typeof RTCPeerConnection === 'undefined') {
+      setWebrtcCall((prev) => ({
+        ...(prev || {}),
+        status: 'error',
+        statusMessage: 'WebRTC RTCPeerConnection is not supported in this browser.',
+      }));
+      return;
+    }
+
+    const savedOffer = rtcPendingOfferRef.current;
+    const savedIce = [...rtcPendingIceRef.current];
+    cleanupWebrtcPeer();
+    rtcPendingOfferRef.current = savedOffer;
+    rtcPendingIceRef.current = savedIce;
+
+    let localFeed = mediaStreamRef.current;
+    let hardwareNotice = '';
+    if (!localFeed && navigator.mediaDevices?.getUserMedia) {
+      try {
+        localFeed = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        rtcOwnedStreamRef.current = localFeed;
+      } catch {
+        hardwareNotice =
+          'Camera/microphone hardware unavailable — connected in receive-only mode to view and hear your proctor.';
+      }
+    } else if (!localFeed) {
+      hardwareNotice =
+        'No physical camera/mic attached — connected in receive-only mode so you can receive proctor video/audio.';
+    }
+
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    rtcPcRef.current = pc;
+
+    if (localFeed) {
+      localFeed.getTracks().forEach((track) => {
+        pc.addTrack(track, localFeed);
+      });
+    } else {
+      try {
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+      } catch {
+        // ignore older browser transceiver fallback
+      }
+    }
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && socketRef.current) {
+        socketRef.current.send('webrtc_ice_candidate', {
+          callId: cid,
+          candidate: ev.candidate,
+        });
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      const incomingStream = ev.streams?.[0] || new MediaStream([ev.track]);
+      setWebrtcCall((prev) => ({
+        ...(prev || {}),
+        callId: cid,
+        status: 'connected',
+        remoteStream: incomingStream,
+        statusMessage: 'Live peer-to-peer WebRTC stream connected with Southern College proctor.',
+      }));
+    };
+
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState;
+      if (st === 'connected') {
+        setWebrtcCall((prev) => ({
+          ...(prev || {}),
+          status: 'connected',
+          statusMessage: 'Live peer-to-peer WebRTC stream connected with Southern College proctor.',
+        }));
+      } else if (st === 'failed' || st === 'disconnected' || st === 'closed') {
+        setWebrtcCall((prev) =>
+          prev && prev.callId === cid && prev.status !== 'ended'
+            ? { ...prev, status: 'ended', statusMessage: 'Live Video Pop-In connection closed.' }
+            : prev
+        );
+      }
+    };
+
+    setWebrtcCall((prev) => ({
+      ...(prev || {}),
+      callId: cid,
+      status: 'connecting',
+      localStream: localFeed || null,
+      hardwareNotice,
+      statusMessage: 'Establishing encrypted peer-to-peer WebRTC stream...',
+    }));
+
+    const pendingOffer = rtcPendingOfferRef.current;
+    if (pendingOffer && pendingOffer.sdp) {
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(pendingOffer.sdp));
+        for (const cand of rtcPendingIceRef.current) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          } catch {
+            // ignore stale ICE
+          }
+        }
+        rtcPendingIceRef.current = [];
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        socketRef.current?.send('webrtc_answer', {
+          callId: cid,
+          sdp: answer,
+        });
+      } catch (err) {
+        setWebrtcCall((prev) => ({
+          ...(prev || {}),
+          status: 'error',
+          statusMessage: `WebRTC negotiation notice: ${err?.message || 'Unable to complete handshake.'}`,
+        }));
+      }
+    }
+  }, [cleanupWebrtcPeer]);
+
+  // 3. Connect WebSocket as student (during both onboarding for companion pairing & active exam!)
+  useEffect(() => {
+    if (!session?.id) return;
+    const pairingCode = session.pairingCode || session.pairing_code || '';
+    const ws = new VeritasSocket({
+      role: 'student',
+      sessionId: session.id,
+      code: pairingCode,
+    });
+
+    ws.on('session_joined', (payload) => {
+      if (payload?.presence?.companionConnected || payload?.companionConnected) {
+        setCompanionConnected(true);
+      }
+    });
+
+    ws.on('companion_paired', () => {
+      setCompanionReconnecting(false);
+      setCompanionConnected(true);
+    });
+
+    ws.on('companion_reconnecting', (payload) => {
+      setCompanionReconnecting(true);
+      if (payload?.graceMs) setCompanionGraceMs(Number(payload.graceMs));
+    });
+
+    ws.on('companion_reconnected', () => {
+      setCompanionReconnecting(false);
+      setCompanionConnected(true);
+    });
+
+    ws.on('companion_disconnected', () => {
+      setCompanionReconnecting(false);
+      setCompanionConnected(false);
+      // Note: Server wsHub already logs the authoritative companion_disconnected DB event
+      // when an exam is in_progress; update local temporal aggregator & ONNX score only.
+      if (aggregatorRef.current) {
+        const pushComp = aggregatorRef.current.pushCompanionSample || aggregatorRef.current.recordCompanion;
+        pushComp?.call(aggregatorRef.current, { status: 'disconnected', disconnected: true });
+        runOnnxEvaluation().catch(() => {});
+      }
+    });
+
+    ws.on('companion_telemetry', (payload) => {
+      setCompanionReconnecting(false);
+      setCompanionConnected(true);
+      if (payload?.thumbnailDataUrl) setCompanionThumbnail(payload.thumbnailDataUrl);
+      if (payload?.tiltDelta != null) setCompanionTilt(Number(payload.tiltDelta));
+      if (payload?.battery && payload.battery.level != null) {
+        setCompanionBattery(payload.battery);
+      }
+      if (aggregatorRef.current) {
+        const pushComp = aggregatorRef.current.pushCompanionSample || aggregatorRef.current.recordCompanion;
+        pushComp?.call(aggregatorRef.current, payload);
+      }
+    });
+
+    ws.on('concurrent_login_attempt', (payload) => {
+      setSecurityNotice(
+        payload?.message ||
+          'Security Alert: Another browser attempted to access your active examination session and was blocked by VeritasProctor.'
+      );
+    });
+
+    ws.on('session_lease_revoked', (payload) => {
+      clearSessionLease(session.id);
+      setLeaseConflict({
+        code: 'SESSION_LEASE_REVOKED',
+        mode: 'lease',
+        message:
+          payload?.message ||
+          'Your examination session lease was transferred to another browser via crash recovery.',
+      });
+    });
+
+    ws.on('proctor_chat', (payload) => {
+      const incoming = {
+        id: payload?.id || `ws-${Date.now()}`,
+        senderRole: payload?.senderRole || payload?.sender_role || 'proctor',
+        senderName: payload?.senderName || payload?.sender_name || 'Live Proctor',
+        message: payload?.message || '',
+        createdAt: payload?.createdAt || new Date().toISOString(),
+      };
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === incoming.id)) return prev;
+        // Replace optimistic local message echoed back from server
+        const optIdx = prev.findIndex(
+          (m) =>
+            String(m.id || '').startsWith('local-') &&
+            m.senderRole === incoming.senderRole &&
+            m.message === incoming.message
+        );
+        if (optIdx !== -1) {
+          const next = [...prev];
+          next[optIdx] = incoming;
+          return next;
+        }
+        return [...prev, incoming];
+      });
+      if (incoming.senderRole !== 'student' && !chatOpenRef.current) {
+        setUnreadChat((c) => c + 1);
+      }
+    });
+
+    ws.on('proctor_control', (payload) => {
+      const action = payload?.action;
+      if (payload?.serverClock?.remainingSec != null && Number.isFinite(Number(payload.serverClock.remainingSec))) {
+        setRemainingSec(Math.max(0, Math.floor(Number(payload.serverClock.remainingSec))));
+      }
+      if (action === 'resume') {
+        setIntervention(null);
+        setSession((s) => (s ? { ...s, status: 'in_progress', pausedAt: null } : s));
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `sys-${Date.now()}`,
+            senderRole: 'system',
+            senderName: 'VeritasProctor',
+            message: payload?.message || 'Proctor resumed your examination session (zero time lost).',
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      } else if (action === 'pause' || action === 'terminate' || action === 'warn') {
+        setIntervention({
+          action,
+          message: payload?.message,
+        });
+        if (action === 'pause') {
+          setSession((s) => (s ? { ...s, status: 'paused' } : s));
+        } else if (action === 'terminate') {
+          setSession((s) => (s ? { ...s, status: 'terminated' } : s));
+        }
+      }
+    });
+
+    // WebRTC Live Pop-In Signaling (Callee: Student Exam Room)
+    ws.on('webrtc_call_request', (payload) => {
+      const cid = payload?.callId || `call-${Date.now()}`;
+      rtcCallIdRef.current = cid;
+      rtcPendingIceRef.current = [];
+      setWebrtcCall({
+        callId: cid,
+        proctorName: payload?.proctorName || 'Southern College Proctor',
+        status: 'incoming',
+        remoteStream: null,
+        localStream: mediaStreamRef.current || null,
+        statusMessage: 'Incoming peer-to-peer live video/audio pop-in from your Southern College proctor.',
+        hardwareNotice: '',
+      });
+    });
+
+    ws.on('webrtc_offer', async (payload) => {
+      const cid = payload?.callId || rtcCallIdRef.current;
+      if (!cid || !payload?.sdp) return;
+      rtcCallIdRef.current = cid;
+      rtcPendingOfferRef.current = { callId: cid, sdp: payload.sdp };
+
+      // If student already clicked Answer before the SDP offer arrived, complete handshake immediately
+      const pc = rtcPcRef.current;
+      if (pc && pc.signalingState !== 'closed' && !pc.remoteDescription) {
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          for (const cand of rtcPendingIceRef.current) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            } catch {
+              // ignore
+            }
+          }
+          rtcPendingIceRef.current = [];
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          ws.send('webrtc_answer', { callId: cid, sdp: answer });
+        } catch {
+          // ignore
+        }
+      } else if (!pc) {
+        setWebrtcCall((prev) =>
+          prev
+            ? prev
+            : {
+                callId: cid,
+                proctorName: payload?.proctorName || 'Southern College Proctor',
+                status: 'incoming',
+                remoteStream: null,
+                localStream: mediaStreamRef.current || null,
+                statusMessage: 'Incoming live video pop-in ready to answer.',
+                hardwareNotice: '',
+              }
+        );
+      }
+    });
+
+    ws.on('webrtc_ice_candidate', async (payload) => {
+      if (!payload?.candidate) return;
+      const pc = rtcPcRef.current;
+      if (pc && pc.remoteDescription) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        } catch {
+          // ignore
+        }
+      } else {
+        rtcPendingIceRef.current.push(payload.candidate);
+      }
+    });
+
+    ws.on('webrtc_hangup', () => {
+      cleanupWebrtcPeer();
+      rtcCallIdRef.current = null;
+      setWebrtcCall({
+        callId: null,
+        status: 'ended',
+        statusMessage: 'Live Proctor Video Pop-In closed by proctor.',
+        remoteStream: null,
+        localStream: null,
+      });
+      setTimeout(() => {
+        setWebrtcCall((prev) => (prev?.status === 'ended' ? null : prev));
+      }, 4000);
+    });
+
+    ws.connect();
+    socketRef.current = ws;
+
+    return () => {
+      cleanupWebrtcPeer();
+      ws.close();
+      socketRef.current = null;
+    };
+  }, [session?.id, cleanupWebrtcPeer]);
+
+  // 4. Active Exam Monitoring Loop (Vision + Audio + Browser Guard + ONNX Decision + Proctor Stream)
+  const isExamActive =
+    session?.status === 'in_progress' ||
+    session?.status === 'paused' ||
+    session?.status === 'on_break';
+
+  useEffect(() => {
+    if (!isExamActive || !session?.id) return;
+
+    const strictnessKey = exam?.strictnessProfile || exam?.strictness_profile || 'standard_mba';
+    const accPreset = ACCOMMODATION_PRESETS[accommodationKey] || ACCOMMODATION_PRESETS.none;
+    const agg = new TemporalRiskAggregator({
+      accommodation: accommodationKey,
+      strictness: strictnessKey,
+    });
+    aggregatorRef.current = agg;
+
+    // Attach stream to HUD video element
+    let activeStream = mediaStream;
+    let audioEngine = null;
+    let browserGuard = null;
+    let cancelled = false;
+
+    const startSensors = async () => {
+      if (!activeStream && !demoHardwareMode && navigator.mediaDevices?.getUserMedia) {
+        try {
+          activeStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          if (!cancelled) setMediaStream(activeStream);
+        } catch {
+          if (!cancelled) setDemoHardwareMode(true);
+        }
+      }
+
+      if (videoRef.current && activeStream) {
+        videoRef.current.srcObject = activeStream;
+      }
+
+      // Reuse shared AudioMonitorEngine so Step 2 26-D MFCC voiceprint stays enrolled!
+      if (activeStream && activeStream.getAudioTracks().length > 0) {
+        try {
+          audioEngine = audioEngineRef.current || new AudioMonitorEngine({});
+          audioEngine.allowScreenReader = Boolean(accPreset.allowScreenReader);
+          audioEngine.setAccommodation?.(accPreset);
+          audioEngine.onEvent = (evt) => {
+            if (sessionStatusRef.current === 'paused' || sessionStatusRef.current === 'on_break') return;
+            const isMicHealthEvt = evt?.eventType === 'audio_mic_muted_or_disconnected';
+            if (isMicHealthEvt || !accPreset.allowScreenReader) {
+              recordAndEmitEvent({
+                source: 'audio',
+                eventType: evt?.eventType || 'audio_lipsync_mismatch',
+                severity: evt?.severity || 'high',
+                confidence: evt?.confidence ?? 0.88,
+                description: evt?.description || 'Room speech detected while candidate lips remained stationary.',
+                metadata: evt?.metadata || {},
+              });
+            }
+          };
+          audioEngineRef.current = audioEngine;
+          if (!audioEngine.running) {
+            await audioEngine.attachStream(activeStream, { trySilero: true });
+          }
+          audioEngine.calibrateNoiseFloor?.(1000).catch(() => {});
+          if (!cancelled) {
+            setAudioStats((prev) => ({
+              ...prev,
+              vadEngine: audioEngine.vadEngine || prev.vadEngine,
+              voiceprintEnrolled: Boolean(audioEngine.voiceprintEnrolled || prev.voiceprintEnrolled),
+              micHealth: audioEngine.micHealth || 'ok',
+            }));
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
+      // Reuse persistent BrowserIntegrityGuard (preserving any Step 6 screenShare stream!)
+      try {
+        const prevGuard = browserGuardRef.current;
+        browserGuard = prevGuard || new BrowserIntegrityGuard({});
+        browserGuard.requireEntireScreenShare = strictnessKey === 'high_stakes';
+        browserGuard.onEvent = async (violation) => {
+          if (sessionStatusRef.current === 'paused' || sessionStatusRef.current === 'on_break') return;
+          const evType = violation?.eventType || violation?.type || 'tab_switch';
+          const pushBrowser = agg.pushBrowserEvent || agg.recordBrowserEvent;
+          pushBrowser?.call(agg, evType, violation?.metadata || violation);
+          const decision = await runOnnxEvaluation();
+          emitTcnAttentionUpdate(decision);
+          await recordAndEmitEvent({
+            source: 'browser',
+            eventType: evType,
+            severity: violation?.severity || 'high',
+            confidence: violation?.confidence ?? 0.96,
+            description: violation?.description || `Browser integrity violation: ${evType}`,
+            metadata: violation?.metadata || violation,
+            decision,
+          });
+        };
+        browserGuardRef.current = browserGuard;
+        browserGuard.start?.();
+      } catch {
+        // non-fatal
+      }
+    };
+
+    startSensors();
+
+    // Periodic Edge AI sampling (non-overlapping sequential scheduler — zero tick pile-up on slow CPUs!)
+    let tickCount = 0;
+    let loopTimer = null;
+
+    const runMonitoringTick = async () => {
+      if (cancelled) return;
+      let nextDelayMs = 1500;
+
+      if (
+        sessionStatusRef.current !== 'paused' &&
+        sessionStatusRef.current !== 'on_break'
+      ) {
+        tickCount += 1;
+
+        let vRes = null;
+        let aRes = null;
+
+        const liveStream = mediaStreamRef.current || activeStream;
+        if (videoRef.current && liveStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.analyzeFrame) {
+          try {
+            vRes = await visionEngineRef.current.analyzeFrame(videoRef.current);
+            if (!cancelled) {
+              setVisionStats(vRes);
+              if (vRes?.activeModels) {
+                setLoadedModels(vRes.activeModels);
+              }
+              if (showOverlayRef.current && overlayCanvasRef.current && visionEngineRef.current.drawOverlay) {
+                visionEngineRef.current.drawOverlay(overlayCanvasRef.current, vRes);
+              }
+              // Feed gaze sample into Anti-Overlay GazeDomOverlayDetector
+              if (vRes?.gaze && browserGuardRef.current?.recordGazeSample) {
+                browserGuardRef.current.recordGazeSample(vRes.gaze);
+              }
+            }
+          } catch {
+            // ignore transient frame error
+          }
+        }
+
+        if (cancelled) return;
+
+        // Adapt polling interval cleanly when PerformanceGovernor steps down on thermally throttled CPUs
+        const govTier = vRes?.performance?.tier;
+        if (govTier === 'SURVIVAL_FALLBACK') nextDelayMs = 3500;
+        else if (govTier === 'LOW_POWER_EDGE') nextDelayMs = 2400;
+        else if (govTier === 'BALANCED') nextDelayMs = 1800;
+
+        // Read behavioral anti-overlay & keystroke biometric telemetry
+        const behavioral = browserGuardRef.current?.getBehavioralTelemetry?.() || null;
+        if (behavioral?.keystrokeAnomalyScore > 0.15) {
+          agg.pushKeystrokeAnomaly?.(behavioral.keystrokeAnomalyScore);
+        }
+
+        if (vRes) {
+          const pushVis = agg.pushVisionSample || agg.recordVision;
+          pushVis?.call(agg, {
+            ...vRes,
+            identityDrift: vRes?.biometric?.identityDrift ?? vRes?.identityDrift ?? 0,
+            liveness: vRes?.liveness,
+            lighting: vRes?.lighting,
+            handObjectInteraction: vRes?.handObjectInteraction ?? 0,
+            overlayGazeDomMismatch: behavioral?.overlayGazeDomMismatch ?? 0,
+          });
+          // v4.0 Feed live gaze & head-pose frame into 24-Zone DeterministicTelemetryCollector
+          telemetryCollectorRef.current?.recordGazeFrame?.({
+            gaze: vRes.gaze,
+            headPose: vRes.headPose,
+            lookingAway: Boolean(vRes.gaze?.lookingAway),
+            timestamp: Date.now(),
+          });
+        } else {
+          // Normal benign heartbeat sample in simulation mode
+          const pushVis = agg.pushVisionSample || agg.recordVision;
+          pushVis?.call(agg, {
+            faceCount: 1,
+            gaze: { lookingAway: false },
+            headPose: { yaw: 2, pitch: -3, roll: 0 },
+            objects: [],
+            overlayGazeDomMismatch: behavioral?.overlayGazeDomMismatch ?? 0,
+          });
+          // v4.0 Record natural center reading scanpath sample in demo/no-camera mode
+          const simSx = 0.36 + ((tickCount % 3) * 0.14);
+          const simSy = 0.34 + ((tickCount % 2) * 0.18);
+          telemetryCollectorRef.current?.recordGazeFrame?.({
+            gaze: { sx: simSx, sy: simSy, lookingAway: false },
+            headPose: { yaw: 1, pitch: -2, roll: 0 },
+            lookingAway: false,
+            timestamp: Date.now(),
+            dtMs: nextDelayMs,
+          });
+        }
+
+        if (audioEngineRef.current?.sample) {
+          try {
+            aRes = await audioEngineRef.current.sample({
+              lipsMoving: Boolean(vRes?.lipsMoving),
+              mouthOpenRatio: vRes?.mouthOpenRatio,
+              faceCount: vRes?.faceCount ?? 1,
+              allowScreenReader: Boolean(accPreset.allowScreenReader),
+            });
+            if (!cancelled) {
+              setAudioStats({
+                level: aRes?.level ?? 0,
+                speechActive: Boolean(aRes?.speechActive),
+                lipsyncMismatch: Boolean(aRes?.lipSyncMismatch ?? aRes?.lipsyncMismatch),
+                sileroProb: aRes?.sileroProb ?? null,
+                speakerVoiceprintDrift: Number(aRes?.speakerVoiceprintDrift ?? 0),
+                secondSpeakerDetected: Boolean(aRes?.secondSpeakerDetected),
+                voiceprintEnrolled: Boolean(aRes?.voiceprintEnrolled),
+                vadEngine: aRes?.vadEngine || 'spectral-vad',
+                micHealth: aRes?.micHealth || 'ok',
+              });
+            }
+            const pushAud = agg.pushAudioSample || agg.recordAudio;
+            pushAud?.call(agg, aRes);
+            if (aRes?.speechActive) {
+              telemetryCollectorRef.current?.recordAudioSpeechOnQuestion?.(nextDelayMs);
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // Flush live calculator dwell incrementally when open
+        if (calcOpenRef.current && calcOpenedAtRef.current) {
+          const nowCalcTs = Date.now();
+          const calcDelta = Math.max(0, nowCalcTs - calcOpenedAtRef.current);
+          if (calcDelta > 0) {
+            telemetryCollectorRef.current?.recordCalculatorUsage?.(calcDelta);
+            calcOpenedAtRef.current = nowCalcTs;
+          }
+        }
+
+        // Push fresh v4.0 deterministic telemetry metrics to HUD
+        if (!cancelled) {
+          refreshDeterministicHud();
+        }
+
+        if (cancelled) return;
+
+        const decision = await runOnnxEvaluation();
+        if (cancelled) return;
+
+        // Stream live 30-second TCN Attention Localization & CheatBench state to Proctor Dashboard
+        if (decision) {
+          emitTcnAttentionUpdate(decision, vRes, aRes);
+        }
+
+        // Capture & send throttled preview frame to Proctor Command Center every 2nd tick (~3s)
+        if (tickCount % 2 === 0 && socketRef.current) {
+          let thumb = null;
+          if (videoRef.current && liveStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.captureThumbnail) {
+            thumb = visionEngineRef.current.captureThumbnail(videoRef.current, 320, 0.65);
+          } else {
+            thumb = createSyntheticPrimaryFrame(
+              decision?.trustScore ?? 98,
+              decision?.riskLevel ?? 'LOW',
+              `${studentUser?.name || 'Candidate'} · ${exam?.code || 'MBA'}`
+            );
+          }
+          socketRef.current.send('primary_frame', {
+            thumbnailDataUrl: thumb,
+            trustScore: decision?.trustScore ?? 98,
+            riskLevel: decision?.riskLevel ?? 'LOW',
+            riskBreakdown: decision?.probabilities || {},
+            dominantRisk: decision?.dominantRisk || 'benign',
+            cheatBenchState: decision?.cheatBenchState || 'benign',
+            latencyMs: decision?.latencyMs ?? 1.0,
+          });
+        }
+
+        // Auto-emit ONNX decision alert if trust drops into HIGH/CRITICAL (debounced 15s)
+        if (decision && decision.trustScore < 62 && Date.now() - lastAlertTsRef.current > 15000) {
+          lastAlertTsRef.current = Date.now();
+          let snap = null;
+          if (videoRef.current && liveStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.captureThumbnail) {
+            snap = visionEngineRef.current.captureThumbnail(videoRef.current, 360, 0.72);
+          }
+          await recordAndEmitEvent({
+            source: 'onnx_decision',
+            eventType: decision.dominantRisk || 'onnx_risk_threshold',
+            severity: decision.trustScore < 40 ? 'critical' : 'high',
+            confidence: Number((1 - (decision.probabilities?.benign ?? 0.5)).toFixed(2)),
+            description: `Edge-ONNX TCN-30×24 model flagged ${RISK_CLASS_LABELS[decision.dominantRisk] || decision.dominantRisk} (Trust Score: ${decision.trustScore}/100 · CheatBench: ${String(decision.cheatBenchState || 'attempt').toUpperCase()}).`,
+            metadata: {
+              topFactors: decision.topContributingFactors || decision.topFactors,
+              peakSecondOffset: decision.peakSecondOffset,
+              cheatBenchState: decision.cheatBenchState,
+            },
+            snapshotData: snap,
+            decision,
+          });
+        }
+      }
+
+      if (!cancelled) {
+        loopTimer = setTimeout(runMonitoringTick, nextDelayMs);
+      }
+    };
+
+    loopTimer = setTimeout(runMonitoringTick, 1500);
+
+    return () => {
+      cancelled = true;
+      if (loopTimer) clearTimeout(loopTimer);
+      audioEngine?.stop?.();
+      browserGuard?.stop?.();
+    };
+  }, [isExamActive, session?.id, accommodationKey, emitTcnAttentionUpdate, recordAndEmitEvent, runOnnxEvaluation]);
+
+  // 4b. Hardware Camera Track Health Monitor & Auto-Healing (v3.0)
+  const handleReconnectHardware = useCallback(
+    async ({ auto = false } = {}) => {
+      if (!navigator?.mediaDevices?.getUserMedia) {
+        setHardwareIssue({
+          type: 'camera',
+          reason: 'Browser media capture API is unavailable on this workstation.',
+          recovering: false,
+        });
+        return;
+      }
+      setReconnectingHardware(true);
+      setHardwareIssue((prev) => (prev ? { ...prev, recovering: true } : prev));
+      intentionalStreamStopRef.current = true;
+
+      try {
+        if (mediaStreamRef.current) {
+          mediaStreamRef.current.getTracks().forEach((t) => {
+            try {
+              t.stop();
+            } catch {
+              // ignore
+            }
+          });
+        }
+
+        let newStream = null;
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 400 }, facingMode: 'user' },
+            audio: true,
+          });
+        } catch {
+          newStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        }
+
+        mediaStreamRef.current = newStream;
+        setMediaStream(newStream);
+        setDemoHardwareMode(false);
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = newStream;
+          videoRef.current.play?.().catch(() => {});
+        }
+        if (breakVideoRef.current) {
+          breakVideoRef.current.srcObject = newStream;
+          breakVideoRef.current.play?.().catch(() => {});
+        }
+        if (audioEngineRef.current && newStream.getAudioTracks().length > 0) {
+          await audioEngineRef.current.attachStream(newStream, { trySilero: true }).catch(() => {});
+        }
+
+        setAudioStats((prev) => ({ ...prev, micHealth: 'ok' }));
+        setHardwareIssue(null);
+
+        await recordAndEmitEvent({
+          source: 'primary_cam',
+          eventType: 'camera_stream_restored',
+          severity: 'info',
+          confidence: 1.0,
+          description: auto
+            ? 'Candidate primary webcam and microphone automatically reconnected after transient hardware interruption.'
+            : 'Candidate manually reconnected webcam and microphone hardware mid-exam.',
+          metadata: { auto, nonPunitiveWarning: true },
+        });
+      } catch (err) {
+        setHardwareIssue({
+          type: 'camera',
+          reason:
+            err?.message ||
+            'Unable to reconnect camera/microphone automatically. Ensure no other app is locking the webcam and click Reconnect Hardware.',
+          recovering: false,
+        });
+      } finally {
+        setTimeout(() => {
+          intentionalStreamStopRef.current = false;
+        }, 400);
+        setReconnectingHardware(false);
+      }
+    },
+    [recordAndEmitEvent]
+  );
+
+  reconnectHardwareRef.current = handleReconnectHardware;
+
+  useEffect(() => {
+    if (!isExamActive || demoHardwareMode || !mediaStream) return;
+    const videoTrack = mediaStream.getVideoTracks?.()[0];
+    if (!videoTrack) return;
+
+    let autoRetryTimer = null;
+
+    const handleInterrupted = (reason) => {
+      if (intentionalStreamStopRef.current) return;
+      if (sessionStatusRef.current === 'submitted' || sessionStatusRef.current === 'terminated') return;
+      setHardwareIssue({
+        type: 'camera',
+        reason:
+          reason === 'ended'
+            ? 'Webcam stream ended or USB camera unplugged.'
+            : 'Webcam stream temporarily muted by operating system.',
+        recovering: reason === 'ended',
+      });
+      recordAndEmitEvent({
+        source: 'primary_cam',
+        eventType: 'camera_stream_interrupted',
+        severity: 'medium',
+        confidence: 1.0,
+        description: `Primary webcam track interrupted (${reason}); non-punitive hardware recovery banner displayed.`,
+        metadata: { reason, nonPunitiveWarning: true },
+      }).catch(() => {});
+
+      if (reason === 'ended') {
+        autoRetryTimer = setTimeout(() => {
+          reconnectHardwareRef.current?.({ auto: true });
+        }, 1500);
+      }
+    };
+
+    const onEnded = () => handleInterrupted('ended');
+    const onMute = () => handleInterrupted('mute');
+    const onUnmute = () => {
+      if (intentionalStreamStopRef.current || videoTrack.readyState === 'ended') return;
+      setHardwareIssue((prev) => {
+        if (!prev) return null;
+        recordAndEmitEvent({
+          source: 'primary_cam',
+          eventType: 'camera_stream_restored',
+          severity: 'info',
+          confidence: 1.0,
+          description: 'Primary webcam video track resumed cleanly after transient OS mute.',
+          metadata: { reason: 'unmute', nonPunitiveWarning: true },
+        }).catch(() => {});
+        return null;
+      });
+    };
+
+    videoTrack.addEventListener?.('ended', onEnded);
+    videoTrack.addEventListener?.('mute', onMute);
+    videoTrack.addEventListener?.('unmute', onUnmute);
+
+    return () => {
+      if (autoRetryTimer) clearTimeout(autoRetryTimer);
+      videoTrack.removeEventListener?.('ended', onEnded);
+      videoTrack.removeEventListener?.('mute', onMute);
+      videoTrack.removeEventListener?.('unmute', onUnmute);
+    };
+  }, [isExamActive, demoHardwareMode, mediaStream, recordAndEmitEvent]);
+
+  // 5. Server-Authoritative Exam Countdown Timer (pauses cleanly on proctor pause, supervised break, or lease conflict)
+  useEffect(() => {
+    if (session?.status !== 'in_progress' || leaseConflict) return;
+    const t = setInterval(() => {
+      setRemainingSec((prev) => {
+        if (prev <= 1) {
+          clearInterval(t);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [session?.status, leaseConflict]);
+
+  // 5b. Supervised Break Elapsed Duration Ticker & Break Camera Preview Binding
+  useEffect(() => {
+    if (session?.status !== 'on_break') {
+      setBreakElapsedSec(0);
+      return;
+    }
+    const pausedMs = session?.pausedAt ? new Date(session.pausedAt).getTime() : Date.now();
+    const updateElapsed = () => {
+      setBreakElapsedSec(Math.max(0, Math.floor((Date.now() - pausedMs) / 1000)));
+    };
+    updateElapsed();
+    const timer = setInterval(updateElapsed, 1000);
+    return () => clearInterval(timer);
+  }, [session?.status, session?.pausedAt]);
+
+  useEffect(() => {
+    if (session?.status === 'on_break' && breakVideoRef.current && mediaStream) {
+      breakVideoRef.current.srcObject = mediaStream;
+      breakVideoRef.current.play?.().catch(() => {});
+    }
+  }, [session?.status, mediaStream]);
+
+  // Auto-submit cleanly when countdown reaches 0 (uses latest answers via ref)
+  useEffect(() => {
+    if (remainingSec === 0 && session?.status === 'in_progress' && !submitting && !leaseConflict) {
+      submitExamRef.current?.();
+    }
+  }, [remainingSec, session?.status, submitting, leaseConflict]);
+
+  // v3.0 Single-Session Lease Force Takeover Recovery Handler
+  const handleForceTakeoverLease = async () => {
+    if (!leaseConflict || recoveringLease) return;
+    setRecoveringLease(true);
+    setError('');
+    try {
+      const endpoint =
+        leaseConflict.mode === 'start'
+          ? `/api/sessions/${encodeURIComponent(sessionId)}/start`
+          : `/api/sessions/${encodeURIComponent(sessionId)}/lease`;
+      const res = await api.post(endpoint, {
+        clientFingerprint: getClientFingerprint(),
+        forceTakeover: true,
+      });
+
+      if (res?.leaseToken) {
+        setSessionLease(sessionId, res.leaseToken);
+      }
+      if (res?.serverClock?.remainingSec != null && Number.isFinite(Number(res.serverClock.remainingSec))) {
+        setRemainingSec(Math.max(0, Math.floor(Number(res.serverClock.remainingSec))));
+      }
+      if (res?.exam) {
+        setExam(res.exam);
+        if (Array.isArray(res.exam.questions)) {
+          setQuestions(res.exam.questions);
+        }
+      }
+
+      const pending = leaseConflict.pendingOnboarding;
+      if (pending) {
+        if (pending.mediaStream) setMediaStream(pending.mediaStream);
+        if (pending.demoHardwareMode !== undefined) setDemoHardwareMode(pending.demoHardwareMode);
+        if (pending.accommodationKey) setAccommodationKey(pending.accommodationKey);
+        if (pending.voiceprintEnrolled) {
+          setAudioStats((prev) => ({ ...prev, voiceprintEnrolled: true }));
+        }
+        if (pending.gazeCalibrated) setGazeCalibrated(true);
+      }
+
+      if (res?.session) {
+        setSession((prev) => ({
+          ...(prev || {}),
+          ...res.session,
+          visualWatermark: prev?.visualWatermark || res.session.visualWatermark || null,
+        }));
+      }
+      questionEnterTsRef.current = Date.now();
+      setLeaseConflict(null);
+    } catch (err) {
+      setError(err?.message || 'Unable to recover active examination lease.');
+    } finally {
+      setRecoveringLease(false);
+    }
+  };
+
+  // v3.0 Supervised Accommodation Break Start / End Handlers
+  const handleStartBreak = async () => {
+    if (!session?.id || breakBusy || session.status !== 'in_progress') return;
+    setBreakBusy(true);
+    setError('');
+    try {
+      const res = await api.post(`/api/sessions/${encodeURIComponent(session.id)}/break/start`, {
+        reason: 'Approved ADA supervised accommodation break',
+      });
+      if (res?.serverClock?.remainingSec != null) {
+        setRemainingSec(Math.max(0, Math.floor(Number(res.serverClock.remainingSec))));
+      }
+      if (res?.session) {
+        setSession((prev) => ({ ...(prev || {}), ...res.session }));
+      }
+    } catch (err) {
+      setError(err?.message || 'Unable to initiate supervised accommodation break.');
+    } finally {
+      setBreakBusy(false);
+    }
+  };
+
+  const handleEndBreak = async () => {
+    if (!session?.id || breakBusy || session.status !== 'on_break') return;
+    setBreakBusy(true);
+    setError('');
+    try {
+      let reverifyPhotoData = null;
+      let livenessVerified = false;
+      const activeVideoEl =
+        (breakVideoRef.current && breakVideoRef.current.readyState >= 2 && breakVideoRef.current) ||
+        (videoRef.current && videoRef.current.readyState >= 2 && videoRef.current) ||
+        null;
+
+      if (activeVideoEl && mediaStream) {
+        if (visionEngineRef.current?.captureThumbnail) {
+          reverifyPhotoData = visionEngineRef.current.captureThumbnail(activeVideoEl, 360, 0.78);
+        } else {
+          const c = document.createElement('canvas');
+          c.width = 360;
+          c.height = 225;
+          c.getContext('2d').drawImage(activeVideoEl, 0, 0, c.width, c.height);
+          reverifyPhotoData = c.toDataURL('image/jpeg', 0.78);
+        }
+
+        if (visionEngineRef.current?.verifyLivenessNow) {
+          try {
+            const liveCheck = await visionEngineRef.current.verifyLivenessNow(activeVideoEl);
+            livenessVerified = Boolean(liveCheck?.liveness?.isReal ?? liveCheck?.ok);
+          } catch {
+            livenessVerified = true;
+          }
+        } else {
+          livenessVerified = true;
+        }
+      }
+
+      const res = await api.post(`/api/sessions/${encodeURIComponent(session.id)}/break/end`, {
+        reverifyPhotoData,
+        livenessVerified,
+      });
+
+      if (res?.serverClock?.remainingSec != null) {
+        setRemainingSec(Math.max(0, Math.floor(Number(res.serverClock.remainingSec))));
+      }
+      if (res?.session) {
+        setSession((prev) => ({ ...(prev || {}), ...res.session }));
+      }
+      questionEnterTsRef.current = Date.now();
+    } catch (err) {
+      setError(err?.message || 'Unable to resume from supervised break.');
+    } finally {
+      setBreakBusy(false);
+    }
+  };
+
+  // v3.0 Post-Submission Due-Process Appeal Submission Handler
+  const handleSubmitAppeal = async (e) => {
+    e.preventDefault();
+    if (!session?.id || appealSubmitting || !appealStatement.trim()) return;
+    setAppealSubmitting(true);
+    setAppealError('');
+    try {
+      const res = await api.post(`/api/sessions/${encodeURIComponent(session.id)}/appeal`, {
+        statement: appealStatement.trim(),
+        referencedEventIds: [],
+      });
+      const savedAppeal = res?.appeal || res?.session?.studentAppeal || null;
+      setSubmittedAppeal(savedAppeal);
+      if (res?.session) {
+        setSession((prev) => ({ ...(prev || {}), ...res.session }));
+      }
+      setAppealStatement('');
+    } catch (err) {
+      setAppealError(err?.message || 'Unable to submit due-process statement. Please retry.');
+    } finally {
+      setAppealSubmitting(false);
+    }
+  };
+
+  // Question Selection & Answer Saving (with Deterministic Per-Session Shuffled Option Mapping!)
+  const currentQuestion = questions[currentIdx] || null;
+  const currentDisplayOptions = getQuestionDisplayOptions(currentQuestion);
+
+  const flushPendingSpreadsheetSync = useCallback(() => {
+    if (spreadsheetSyncTimerRef.current) {
+      clearTimeout(spreadsheetSyncTimerRef.current);
+      spreadsheetSyncTimerRef.current = null;
+    }
+    const pending = pendingSpreadsheetPayloadRef.current;
+    pendingSpreadsheetPayloadRef.current = null;
+    if (pending && pending.sessionId) {
+      offlineSyncQueue
+        .sendOrEnqueueAnswer(pending.sessionId, pending.payload, api)
+        .catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingSpreadsheetSync();
+    };
+  }, [flushPendingSpreadsheetSync]);
+
+  const navigateQuestion = (nextIdx) => {
+    if (nextIdx < 0 || nextIdx >= questions.length) return;
+    flushPendingSpreadsheetSync();
+    const nowTs = Date.now();
+    questionEnterTsRef.current = nowTs;
+    lastSavedDwellTsRef.current = nowTs;
+    setCurrentIdx(nextIdx);
+  };
+
+  const handleSelectOption = async (canonicalIdx, displayIdx = canonicalIdx) => {
+    if (!currentQuestion || session?.status !== 'in_progress' || leaseConflict) return;
+    const qId = currentQuestion.id;
+    const nowTs = Date.now();
+    const dwellMs = Math.max(500, nowTs - questionEnterTsRef.current);
+
+    // Store canonical option index locally & submit both canonical selectedOption and displayOption
+    setAnswers((prev) => {
+      const next = { ...prev, [qId]: canonicalIdx };
+      answersRef.current = next;
+      return next;
+    });
+
+    // v4.0 Record answer change & post-leave causality in DeterministicTelemetryCollector
+    try {
+      telemetryCollectorRef.current?.recordAnswerChange?.(qId, canonicalIdx, displayIdx, nowTs);
+      refreshDeterministicHud();
+    } catch {
+      // non-fatal
+    }
+
+    // Wire post-fixation answer correlation into GazeDomOverlayDetector
+    try {
+      browserGuardRef.current?.recordAnswerSelection?.(nowTs);
+    } catch {
+      // non-fatal
+    }
+
+    // Evaluate behavioral answer latency
+    try {
+      const stemText = currentQuestion.stem || currentQuestion.prompt || '';
+      const wordCount = stemText.trim().split(/\s+/).filter(Boolean).length || 35;
+      const latEval = evaluateAnswerLatency?.(dwellMs, wordCount);
+      const anomalyScore = typeof latEval === 'number' ? latEval : latEval?.anomalyScore ?? latEval?.score ?? 0;
+      if (aggregatorRef.current && anomalyScore > 0) {
+        const pushLat = aggregatorRef.current.pushAnswerLatency || aggregatorRef.current.recordAnswerLatency;
+        pushLat?.call(aggregatorRef.current, anomalyScore);
+      }
+    } catch {
+      // non-fatal
+    }
+
+    // ExamSoft-Parity Offline Resilience: sends immediately (with X-Veritas-Lease via apiClient) or persists FIFO locally
+    try {
+      await offlineSyncQueue.sendOrEnqueueAnswer(
+        session.id,
+        {
+          questionId: qId,
+          type: 'mcq',
+          selectedOption: canonicalIdx,
+          displayOption: displayIdx,
+          dwellMs,
+        },
+        api
+      );
+    } catch {
+      // retry silently on submit
+    }
+  };
+
+  const handleSpreadsheetChange = useCallback(
+    (question, { spreadsheetCells, computedValues }) => {
+      if (!question || !session?.id || session?.status !== 'in_progress' || leaseConflict) return;
+      const qId = question.id;
+      const nowTs = Date.now();
+      const dwellMs = Math.max(250, nowTs - (lastSavedDwellTsRef.current || questionEnterTsRef.current));
+
+      const answerObj = {
+        type: 'spreadsheet',
+        spreadsheetCells: spreadsheetCells || {},
+        cells: spreadsheetCells || {},
+        computedValues: computedValues || {},
+      };
+
+      setAnswers((prev) => {
+        const next = { ...prev, [qId]: answerObj };
+        answersRef.current = next;
+        return next;
+      });
+
+      try {
+        browserGuardRef.current?.recordAnswerSelection?.(nowTs);
+      } catch {
+        // non-fatal
+      }
+
+      pendingSpreadsheetPayloadRef.current = {
+        sessionId: session.id,
+        payload: {
+          questionId: qId,
+          type: 'spreadsheet',
+          spreadsheetCells: spreadsheetCells || {},
+          computedValues: computedValues || {},
+          dwellMs,
+        },
+      };
+
+      if (spreadsheetSyncTimerRef.current) {
+        clearTimeout(spreadsheetSyncTimerRef.current);
+      }
+      spreadsheetSyncTimerRef.current = setTimeout(() => {
+        spreadsheetSyncTimerRef.current = null;
+        const pending = pendingSpreadsheetPayloadRef.current;
+        pendingSpreadsheetPayloadRef.current = null;
+        if (pending && pending.sessionId) {
+          lastSavedDwellTsRef.current = Date.now();
+          offlineSyncQueue
+            .sendOrEnqueueAnswer(pending.sessionId, pending.payload, api)
+            .catch(() => {});
+        }
+      }, 320);
+    },
+    [session?.id, session?.status, leaseConflict]
+  );
+
+  const handleEssayChange = useCallback(
+    async (question, { essayText, essayForensics }) => {
+      if (!question || !session?.id || session?.status !== 'in_progress' || leaseConflict) return;
+      const qId = question.id;
+      const nowTs = Date.now();
+      const dwellMs = Math.max(250, nowTs - (lastSavedDwellTsRef.current || questionEnterTsRef.current));
+      lastSavedDwellTsRef.current = nowTs;
+
+      const answerObj = {
+        type: 'essay',
+        essayText: essayText ?? '',
+        text: essayText ?? '',
+        wordCount: countTextWords(essayText ?? ''),
+        essayForensics: essayForensics || null,
+        forensics: essayForensics || null,
+      };
+
+      setAnswers((prev) => {
+        const next = { ...prev, [qId]: answerObj };
+        answersRef.current = next;
+        return next;
+      });
+
+      try {
+        browserGuardRef.current?.recordAnswerSelection?.(nowTs);
+      } catch {
+        // non-fatal
+      }
+
+      try {
+        await offlineSyncQueue.sendOrEnqueueAnswer(
+          session.id,
+          {
+            questionId: qId,
+            type: 'essay',
+            essayText: essayText ?? '',
+            essayForensics: essayForensics || null,
+            dwellMs,
+          },
+          api
+        );
+      } catch {
+        // retry silently on submit
+      }
+    },
+    [session?.id, session?.status, leaseConflict]
+  );
+
+  const toggleFlagQuestion = () => {
+    if (!currentQuestion) return;
+    setFlagged((prev) => ({ ...prev, [currentQuestion.id]: !prev[currentQuestion.id] }));
+  };
+
+  // ExamSoft-Parity Offline Failover Demo Trigger
+  const handleSimulateOfflineDrop = async (durationMs = 6000) => {
+    offlineSyncQueue.simulateOfflineDrop(durationMs);
+    if (session?.id) {
+      await offlineSyncQueue.sendOrEnqueueEvent(
+        session.id,
+        {
+          source: 'browser',
+          eventType: 'offline_buffer_verification',
+          severity: 'info',
+          confidence: 1.0,
+          description: `ExamSoft-Parity Offline Queue verified: buffered locally during ${(durationMs / 1000).toFixed(0)}s simulated Wi-Fi drop and drained FIFO upon recovery.`,
+          metadata: { simulated: true, durationMs },
+        },
+        api
+      );
+    }
+  };
+
+  // Red-Team Evaluation Trigger Handler (v2.0: 8 Multimodal Scenarios)
+  const handleRedTeamTrigger = async (triggerType) => {
+    const agg = aggregatorRef.current;
+    if (!agg) return;
+
+    const scenarioMap = {
+      phone_detected: {
+        scenario: 'phone_detected',
+        source: 'primary_cam',
+        eventType: 'phone_detected',
+        severity: 'critical',
+        confidence: 0.94,
+        description: 'Red-Team Eval: Unauthorized cell phone detected in lower desk periphery (YOLOX-Nano ONNX conf 0.94, AutoOEP HOI active).',
+      },
+      face_spoof: {
+        scenario: 'face_spoof',
+        source: 'primary_cam',
+        eventType: 'face_spoof_detected',
+        severity: 'critical',
+        confidence: 0.92,
+        description: 'Red-Team Eval: MiniFASNetV2 passive liveness classifier detected printed photo / phone replay attack (spoof prob 0.92) + FaceX-Nano 256-D identity drift (0.84).',
+      },
+      second_speaker: {
+        scenario: 'second_speaker',
+        source: 'audio',
+        eventType: 'audio_second_speaker_detected',
+        severity: 'high',
+        confidence: 0.91,
+        description: 'Red-Team Eval: Sustained speech MFCC voiceprint diverged from enrolled candidate (drift 0.88 > 0.42) — second speaker coaching detected.',
+      },
+      invisible_overlay: {
+        scenario: 'invisible_overlay',
+        source: 'browser',
+        eventType: 'overlay_gaze_fixation_anomaly',
+        severity: 'high',
+        confidence: 0.89,
+        description: 'Red-Team Eval: Repeated off-DOM top-right corner gaze fixation while pointer stayed idle followed by rapid answer bursts (WDA_EXCLUDEFROMCAPTURE AI overlay pattern).',
+      },
+      audio_lipsync_mismatch: {
+        scenario: 'external_voice',
+        source: 'audio',
+        eventType: 'audio_lipsync_mismatch',
+        severity: 'high',
+        confidence: 0.91,
+        description: 'Red-Team Eval: Silero VAD v5 detected active external speech while candidate lips/MAR remained stationary (Audio-Lip-Sync mismatch).',
+      },
+      sustained_gaze_away: {
+        scenario: 'gaze_notes',
+        source: 'primary_cam',
+        eventType: 'gaze_away',
+        severity: 'medium',
+        confidence: 0.86,
+        description: 'Red-Team Eval: Sustained off-screen gaze and head pitch toward desk notes (5.2s continuous window).',
+      },
+      companion_tilted: {
+        scenario: 'companion_tamper',
+        source: 'companion_cam',
+        eventType: 'companion_tilted',
+        severity: 'high',
+        confidence: 0.93,
+        description: 'Red-Team Eval: Mobile peripheral smartphone tilted Δ42° and moved from calibrated orientation.',
+      },
+      tab_switch_copy: {
+        scenario: 'tab_switch',
+        source: 'browser',
+        eventType: 'tab_switch',
+        severity: 'high',
+        confidence: 0.98,
+        description: 'Red-Team Eval: Browser tab switch, fullscreen exit, and clipboard copy shortcut intercepted.',
+      },
+      behavioral_flip: {
+        scenario: 'tab_switch',
+        source: 'browser',
+        eventType: 'behavioral_post_leave_answer_flip',
+        severity: 'high',
+        confidence: 0.95,
+        description:
+          'Red-Team Eval (v4.0): 6 right-edge cursor exits, sustained off-screen right gaze burst, 4.2s window blur, and causal post-blur answer flip within 1.2s of returning.',
+      },
+      banned_agent_process: {
+        scenario: 'invisible_overlay',
+        source: 'browser',
+        eventType: 'attestation_violation_detected',
+        severity: 'critical',
+        confidence: 0.99,
+        description:
+          'Red-Team Eval (v4.0): Companion cryptographic attestation detected prohibited AI extension (ChatGPT Sidebar) and stealth OS overlay process (Cluely) across 2 active displays.',
+      },
+    };
+
+    const cfg = scenarioMap[triggerType];
+    if (!cfg) return;
+
+    // v4.0 Deterministic Behavioral Forensics Red-Team Injections
+    const collector = telemetryCollectorRef.current;
+    if (triggerType === 'behavioral_flip' && collector) {
+      const activeQ = questions[currentIdx];
+      const qId = activeQ?.id || 'q-sim-1';
+      collector.enterQuestion(qId, {
+        wordCount: countQuestionWords(activeQ),
+        difficulty: activeQ?.difficulty || 'hard',
+        topic: activeQ?.topic || 'MBA Case',
+      });
+
+      let t = Math.max(Date.now(), (collector._lastAccountingTs || 0) + 120);
+      // Seed initial answer prior to excursion if collector has none recorded yet (including post-reload)
+      const existingAns = answers[qId];
+      const firstChoice =
+        typeof existingAns === 'number' && Number.isFinite(existingAns) ? existingAns : 0;
+      const collectorQ = collector._questions?.get?.(qId);
+      if (!collectorQ || collectorQ.currentAnswer === null || collectorQ.currentAnswer === undefined) {
+        collector.recordAnswerChange(qId, firstChoice, firstChoice, t);
+      }
+
+      // Inject 6 right-edge cursor exits (strong second-monitor side bias)
+      for (let i = 0; i < 6; i += 1) {
+        t += 180;
+        collector.recordPointerMove({ x: 1250, y: 360 + i * 18, timestamp: t, viewportWidth: 1280, viewportHeight: 800 });
+        t += 60;
+        collector.recordPointerLeave({ x: 1279, y: 360 + i * 18, timestamp: t, viewportWidth: 1280, viewportHeight: 800 });
+        t += 950;
+        collector.recordPointerEnter({ x: 1245, y: 365 + i * 18, timestamp: t });
+      }
+
+      // Inject sustained right-side off-screen gaze burst (6.4s)
+      for (let g = 0; g < 4; g += 1) {
+        t += 1600;
+        collector.recordGazeFrame({
+          gaze: { sx: 1.28, sy: 0.46, direction: 'right', lookingAway: true },
+          headPose: { yaw: 34, pitch: -4, roll: 0 },
+          lookingAway: true,
+          timestamp: t,
+          dtMs: 1600,
+        });
+      }
+
+      // Inject qualifying window blur (4.2s) followed by immediate post-blur answer flip (1.1s after focus return)
+      t += 200;
+      collector.recordWindowBlur(t);
+      t += 4200;
+      collector.recordWindowFocus(t);
+      t += 1100;
+      const flippedChoice = (firstChoice + 1) % 4;
+      collector.recordAnswerChange(qId, flippedChoice, flippedChoice, t);
+
+      // Second quick blur (2.8s) + causal flip so multi-flip critical rule fires deterministically
+      t += 300;
+      collector.recordWindowBlur(t);
+      t += 2800;
+      collector.recordWindowFocus(t);
+      t += 900;
+      const secondFlip = (flippedChoice + 1) % 4;
+      collector.recordAnswerChange(qId, secondFlip, secondFlip, t);
+
+      // Return gaze to screen so off-screen streak closes cleanly
+      t += 200;
+      collector.recordGazeFrame({
+        gaze: { sx: 0.52, sy: 0.45, lookingAway: false },
+        headPose: { yaw: 0, pitch: 0, roll: 0 },
+        lookingAway: false,
+        timestamp: t,
+        dtMs: 250,
+      });
+
+      const snap = refreshDeterministicHud();
+      await syncTelemetrySummary(snap);
+    }
+
+    if (triggerType === 'banned_agent_process' && collector) {
+      collector.injectSimulatedAgentTelemetry({
+        extensionConnected: true,
+        extensionVersion: '4.0.0',
+        desktopAgentConnected: true,
+        desktopAgentVersion: '4.0.0',
+        openTabCount: 3,
+        openWindowCount: 2,
+        displayCount: 2,
+        bannedExtensions: ['ChatGPT Sidebar'],
+        suspiciousProcesses: ['Cluely'],
+        attestationSignature: `sim-redteam-${Date.now()}`,
+      });
+      const snap = refreshDeterministicHud();
+      await syncTelemetrySummary(snap);
+    }
+
+    if (agg.injectDemoScenario) {
+      agg.injectDemoScenario(cfg.scenario);
+    }
+
+    let simulatedVision = visionStatsRef.current;
+    let simulatedAudio = audioStatsRef.current;
+
+    if (triggerType === 'companion_tilted') {
+      setCompanionTilt(42);
+    }
+    if (triggerType === 'audio_lipsync_mismatch') {
+      simulatedAudio = {
+        ...audioStatsRef.current,
+        level: 62,
+        speechActive: true,
+        lipsyncMismatch: true,
+        sileroProb: 0.92,
+      };
+      setAudioStats(simulatedAudio);
+    }
+    if (triggerType === 'second_speaker') {
+      simulatedAudio = {
+        ...audioStatsRef.current,
+        level: 68,
+        speechActive: true,
+        sileroProb: 0.91,
+        speakerVoiceprintDrift: 0.88,
+        secondSpeakerDetected: true,
+        voiceprintEnrolled: true,
+      };
+      setAudioStats(simulatedAudio);
+    }
+    if (triggerType === 'face_spoof') {
+      simulatedVision = {
+        ...(visionStatsRef.current || {}),
+        liveness: { isReal: false, liveConfidence: 0.08, spoofProbability: 0.92, engine: 'minifasnet-v2-onnx' },
+        biometric: { similarity: 0.16, identityDrift: 0.84, matched: false, enrolled: true, engine: 'facex-nano-onnx' },
+      };
+      setVisionStats(simulatedVision);
+    }
+
+    const decision = await runOnnxEvaluation();
+    emitTcnAttentionUpdate(decision, simulatedVision, simulatedAudio);
+
+    let snap = null;
+    if (videoRef.current && mediaStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.captureThumbnail) {
+      snap = visionEngineRef.current.captureThumbnail(videoRef.current, 360, 0.72);
+    } else {
+      snap = createSyntheticPrimaryFrame(
+        decision?.trustScore ?? 42,
+        decision?.riskLevel ?? 'HIGH',
+        cfg.eventType.toUpperCase()
+      );
+    }
+
+    await recordAndEmitEvent({
+      source: cfg.source,
+      eventType: cfg.eventType,
+      severity: cfg.severity,
+      confidence: cfg.confidence,
+      description: cfg.description,
+      metadata: {
+        simulated: true,
+        triggerType,
+        cheatBenchState: decision?.cheatBenchState,
+        peakSecondOffset: decision?.peakSecondOffset,
+      },
+      snapshotData: snap,
+      decision,
+    });
+
+    socketRef.current?.send('primary_frame', {
+      thumbnailDataUrl: snap,
+      trustScore: decision?.trustScore ?? 45,
+      riskLevel: decision?.riskLevel ?? 'HIGH',
+      riskBreakdown: decision?.probabilities || {},
+      dominantRisk: decision?.dominantRisk || cfg.eventType,
+      cheatBenchState: decision?.cheatBenchState || 'confirmed',
+      latencyMs: decision?.latencyMs ?? 1.2,
+    });
+  };
+
+  const handleUploadYoloModel = async (file) => {
+    const loader = visionEngineRef.current?.loadCustomYoloModel || visionEngineRef.current?.loadCustomYoloOnnx;
+    if (!loader) {
+      setYoloStatus(`Registered ${file.name}`);
+      return;
+    }
+    const res = await loader.call(visionEngineRef.current, file);
+    setYoloStatus(res?.ready || res?.loaded ? `YOLOv8 ONNX Active: ${file.name}` : `Loaded: ${file.name}`);
+  };
+
+  // Send Live Chat Message as Student
+  const handleSendStudentChat = (message) => {
+    const msgObj = {
+      id: `local-${Date.now()}`,
+      senderRole: 'student',
+      senderName: studentUser?.name || 'MBA Candidate',
+      message,
+      createdAt: new Date().toISOString(),
+    };
+    setChatMessages((prev) => [...prev, msgObj]);
+    socketRef.current?.send('proctor_chat', msgObj);
+  };
+
+  // Submit Examination
+  const handleSubmitExam = async () => {
+    if (submitting || !session?.id) return;
+    setSubmitting(true);
+    setSubmitConfirmOpen(false);
+    try {
+      // v4.0 Finalize and sync deterministic behavioral telemetry immediately prior to grading/adjudication
+      if (calcOpenRef.current && calcOpenedAtRef.current) {
+        const calcDelta = Math.max(0, Date.now() - calcOpenedAtRef.current);
+        if (calcDelta > 0) {
+          telemetryCollectorRef.current?.recordCalculatorUsage?.(calcDelta);
+        }
+        calcOpenedAtRef.current = null;
+      }
+      const finalTelemetrySnap = telemetryCollectorRef.current?.getSnapshot?.() || null;
+      telemetryCollectorRef.current?.stop?.();
+      if (finalTelemetrySnap) {
+        await syncTelemetrySummary(finalTelemetrySnap).catch(() => {});
+      }
+
+      // Flush any debounced spreadsheet edits & drain locally buffered offline answers/events prior to final grading
+      flushPendingSpreadsheetSync();
+      await offlineSyncQueue.flush(api).catch(() => {});
+      const res = await api.post(`/api/sessions/${encodeURIComponent(session.id)}/submit`, {
+        answers: answersRef.current,
+        trustScore: onnxResult?.trustScore,
+        riskLevel: onnxResult?.riskLevel,
+        riskBreakdown: onnxResult?.probabilities,
+      });
+
+      // Exit fullscreen cleanly if active & release single-session lease
+      clearSessionLease(session.id);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (mediaStream) {
+        intentionalStreamStopRef.current = true;
+        mediaStream.getTracks().forEach((t) => t.stop());
+        setMediaStream(null);
+      }
+
+      const updatedSess = res?.session || res;
+      const grading = res?.grading || {};
+      setSession((prev) => ({ ...(prev || {}), ...(updatedSess || {}), status: 'submitted' }));
+      setSubmissionResult({
+        scorePercent: grading.scorePercent ?? res?.scorePercent ?? updatedSess?.scorePercent ?? updatedSess?.score_percent ?? 0,
+        correctCount: grading.correctCount ?? res?.correctCount ?? res?.correct ?? null,
+        totalQuestions: grading.totalQuestions ?? res?.totalQuestions ?? questions.length,
+        autoGradedPoints: grading.autoGradedPoints ?? grading.earnedAutoPoints ?? null,
+        maxAutoPoints: grading.maxAutoPoints ?? null,
+        pendingRubricCount:
+          grading.pendingRubricCount ??
+          grading.pendingManualCount ??
+          (Array.isArray(grading.questionBreakdown)
+            ? grading.questionBreakdown.filter(
+                (b) =>
+                  b.pendingManualReview ||
+                  b.pendingRubric ||
+                  b.status === 'pending_rubric' ||
+                  (b.type === 'essay' && b.earnedPoints == null && b.awardedPoints == null)
+              ).length
+            : 0),
+        pendingManualPoints: grading.pendingManualPoints ?? null,
+        trustScore: res?.trustScore ?? updatedSess?.trustScore ?? updatedSess?.trust_score ?? onnxResult?.trustScore ?? 95,
+        riskLevel: res?.riskLevel ?? updatedSess?.riskLevel ?? updatedSess?.risk_level ?? onnxResult?.riskLevel ?? 'LOW',
+        adjudication: res?.adjudication || res?.llmAdjudication || updatedSess?.llmAdjudication || updatedSess?.llm_adjudication || null,
+        breakdown: grading.questionBreakdown || res?.breakdown || res?.questionResults || null,
+        status: 'submitted',
+      });
+    } catch (err) {
+      setError(err?.message || 'Submission failed. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  submitExamRef.current = handleSubmitExam;
+
+  if (loading) {
+    return (
+      <div className="surface-panel" style={{ textAlign: 'center', padding: '56px' }}>
+        <h2>Preparing Proctored Examination Environment...</h2>
+        <p className="text-sm text-muted" style={{ marginTop: '8px' }}>
+          Loading Southern College MBA assessment, cryptographic watermarks, and local ONNX runtime.
+        </p>
+      </div>
+    );
+  }
+
+  if (error && !session) {
+    return (
+      <div className="surface-panel stack-md" style={{ maxWidth: '640px', margin: '0 auto' }}>
+        <div className="callout callout--danger">
+          <AlertTriangle size={18} />
+          <span>{error}</span>
+        </div>
+        <button type="button" className="btn btn--primary" onClick={() => navigate('/')}>
+          Return to Assessment Portal
+        </button>
+      </div>
+    );
+  }
+
+  // Shared Institutional Single-Active-Session Lease Conflict Modal
+  const renderLeaseConflictModal = () =>
+    leaseConflict ? (
+      <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lease-conflict-title">
+        <div className="modal-card lease-conflict-card stack-md">
+          <div className="row" style={{ gap: '10px' }}>
+            <KeyRound size={22} color="var(--status-high)" style={{ flexShrink: 0 }} />
+            <div>
+              <div className="page-eyebrow" style={{ marginBottom: '2px' }}>
+                Single-Active-Session Concurrency Lock
+              </div>
+              <h2 id="lease-conflict-title" style={{ fontSize: '1.25rem' }}>
+                Active Session Lease Conflict
+              </h2>
+            </div>
+          </div>
+
+          <p className="text-sm text-muted" style={{ lineHeight: 1.6 }}>
+            {leaseConflict.message ||
+              'Another browser tab or workstation currently holds the active lease for this Southern College MBA examination session.'}
+          </p>
+
+          <div className="callout callout--warn text-xs">
+            <ShieldAlert size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+            <div>
+              <strong>Anti-Impersonation &amp; Crash Recovery Policy:</strong> Only one browser may submit examination answers at a time. If your previous browser crashed or froze, you may safely recover the session on this device — the transfer is permanently recorded in your cryptographic audit chain and prior tabs are immediately revoked.
+            </div>
+          </div>
+
+          {error && (
+            <div className="callout callout--danger text-xs" role="alert">
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="row-between" style={{ gap: '10px', marginTop: '4px' }}>
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={() => navigate('/')}
+              disabled={recoveringLease}
+            >
+              Return to Portal
+            </button>
+            <button
+              type="button"
+              className="btn btn--gold"
+              onClick={handleForceTakeoverLease}
+              disabled={recoveringLease}
+            >
+              <RefreshCw size={14} />
+              {recoveringLease
+                ? 'Recovering Session Lease...'
+                : 'Recover Session on This Device (Logs Audit Event)'}
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
+  // STAGE 1: 6-Step Onboarding Wizard
+  if (session?.status === 'onboarding') {
+    return (
+      <>
+        <OnboardingWizard
+          session={session}
+          exam={exam}
+          user={studentUser}
+          visionEngine={visionEngineRef.current}
+          audioEngine={audioEngineRef.current}
+          onnxStatus={onnxStatus}
+          browserGuard={browserGuardRef.current}
+          companionConnected={companionConnected}
+          companionThumbnail={companionThumbnail}
+          onLeaseConflict={(conflict) => setLeaseConflict(conflict)}
+          onCompleteOnboarding={({
+            mediaStream: stream,
+            demoHardwareMode: demo,
+            accommodationKey: accKey,
+            startedSession,
+            startedExam,
+            serverClock,
+            leaseToken,
+            voiceprintEnrolled,
+            gazeCalibrated: calDone,
+          }) => {
+            if (leaseToken) {
+              setSessionLease(sessionId, leaseToken);
+            }
+            setMediaStream(stream);
+            setDemoHardwareMode(demo);
+            setAccommodationKey(accKey);
+            if (voiceprintEnrolled) {
+              setAudioStats((prev) => ({ ...prev, voiceprintEnrolled: true }));
+            }
+            if (calDone) {
+              setGazeCalibrated(true);
+            }
+            if (startedExam) {
+              setExam(startedExam);
+              if (Array.isArray(startedExam.questions)) {
+                setQuestions(startedExam.questions);
+              }
+            }
+            if (serverClock?.remainingSec != null && Number.isFinite(Number(serverClock.remainingSec))) {
+              setRemainingSec(Math.max(0, Math.floor(Number(serverClock.remainingSec))));
+            } else {
+              const baseMins = exam?.durationMinutes ?? exam?.duration_minutes ?? 60;
+              const mult = ACCOMMODATION_PRESETS[accKey]?.extraTimeMultiplier || 1.0;
+              setRemainingSec(Math.round(baseMins * 60 * mult));
+            }
+            questionEnterTsRef.current = Date.now();
+            setSession((prev) => ({
+              ...(prev || {}),
+              ...(startedSession || {}),
+              visualWatermark: prev?.visualWatermark || startedSession?.visualWatermark || null,
+              status: 'in_progress',
+            }));
+          }}
+        />
+        {renderLeaseConflictModal()}
+      </>
+    );
+  }
+
+  // STAGE 3: Post-Submission Official Receipt & Tier 3 Adjudication Summary
+  if (session?.status === 'submitted' || session?.status === 'terminated' || submissionResult) {
+    const res = submissionResult || {};
+    const adj = res.adjudication || session?.llmAdjudication || session?.llm_adjudication;
+    const score = Math.round(res.scorePercent ?? session?.scorePercent ?? session?.score_percent ?? 0);
+    const trust = Math.round(res.trustScore ?? session?.trustScore ?? session?.trust_score ?? 98);
+    const risk = res.riskLevel ?? session?.riskLevel ?? session?.risk_level ?? 'LOW';
+    const letterGrade = score >= 93 ? 'A' : score >= 90 ? 'A-' : score >= 87 ? 'B+' : score >= 83 ? 'B' : score >= 80 ? 'B-' : score >= 70 ? 'C' : 'Review';
+    const essayQuestions = questions.filter((q) => q.type === 'essay');
+    const savedRubricGrades = session?.rubricGrades || {};
+    const inferredPendingRubricCount =
+      res.pendingRubricCount != null
+        ? Number(res.pendingRubricCount)
+        : essayQuestions.filter((q) => !savedRubricGrades[q.id]).length;
+    const hasPendingRubric = inferredPendingRubricCount > 0;
+    const hasMixedTypes = questions.some((q) => q.type === 'spreadsheet' || q.type === 'essay');
+
+    return (
+      <div className="wizard-container stack-lg">
+        <div className="surface-panel surface-panel--accent-top stack-md">
+          <div className="row-between">
+            <div>
+              <div className="page-eyebrow">Official Examination Receipt · Southern College MBA</div>
+              <h1>{exam?.code} — {exam?.title}</h1>
+              <p className="text-sm text-muted" style={{ marginTop: '4px' }}>
+                Candidate: <strong>{studentUser?.name}</strong> · Session <span className="mono">{String(session?.id || '').slice(0, 8).toUpperCase()}</span>
+              </p>
+            </div>
+            <div className="row-wrap" style={{ gap: '8px' }}>
+              {hasPendingRubric && (
+                <span className="badge badge--gold mono">
+                  FACULTY RUBRIC PENDING ({inferredPendingRubricCount})
+                </span>
+              )}
+              <span className={`badge ${session?.status === 'terminated' ? 'badge--high' : 'badge--clear'}`}>
+                <CheckCircle2 size={14} /> {(session?.status || 'submitted').toUpperCase()}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid-3">
+            <div className="surface-panel--linen">
+              <div className="kpi-label">
+                {hasPendingRubric ? 'Provisional Auto-Graded Score' : 'MBA Assessment Score'}
+              </div>
+              <div className="kpi-value">{score}%</div>
+              <div className="kpi-sub">
+                {hasPendingRubric ? (
+                  <>
+                    Auto-graded portion · <strong>{inferredPendingRubricCount} essay{inferredPendingRubricCount === 1 ? '' : 's'} pending faculty rubric</strong>
+                    {res.autoGradedPoints != null && res.maxAutoPoints != null
+                      ? ` (${res.autoGradedPoints}/${res.maxAutoPoints} auto pts)`
+                      : ''}
+                  </>
+                ) : (
+                  <>
+                    Provisional Grade: <strong>{letterGrade}</strong>
+                    {res.correctCount != null ? ` (${res.correctCount}/${res.totalQuestions} correct)` : ''}
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="surface-panel--linen">
+              <div className="kpi-label">Composite Integrity Trust</div>
+              <div className="kpi-value">{trust}/100</div>
+              <div className="kpi-sub">
+                Risk Tier: <strong>{risk}</strong>
+              </div>
+            </div>
+
+            <div className="surface-panel--linen">
+              <div className="kpi-label">Tier 3 AI Adjudication</div>
+              <div className="kpi-value" style={{ fontSize: '1.15rem', marginTop: '10px' }}>
+                {adj?.verdict || 'CLEAR'}
+              </div>
+              <div className="kpi-sub">
+                {adj?.falsePositivesFiltered
+                  ? `${adj.falsePositivesFiltered} false positive(s) auto-filtered`
+                  : 'Automated contextual review complete'}
+              </div>
+            </div>
+          </div>
+
+          {adj && (
+            <div className="callout callout--navy" style={{ flexDirection: 'column', gap: '8px' }}>
+              <div className="row" style={{ gap: '8px' }}>
+                <ShieldCheck size={18} />
+                <strong>Tier 3 Contextual Adjudication Summary ({adj.mode || 'Expert Engine'})</strong>
+              </div>
+              <p className="text-sm">{adj.executiveSummary}</p>
+              {adj.accommodationNotes && (
+                <p className="text-xs text-muted">
+                  <strong>Accommodation Context:</strong> {adj.accommodationNotes}
+                </p>
+              )}
+              {adj.facultyRecommendation && (
+                <p className="text-xs" style={{ fontWeight: 600 }}>
+                  Faculty Recommendation: {adj.facultyRecommendation}
+                </p>
+              )}
+            </div>
+          )}
+
+          {Array.isArray(res.breakdown) && res.breakdown.length > 0 && (
+            <div className="stack-sm">
+              <div className="row-between">
+                <h3>Question-by-Question Summary</h3>
+                {hasMixedTypes && (
+                  <span className="text-xs text-muted">
+                    Auto-graded MCQ &amp; Financial Model items + Faculty Rubric essays
+                  </span>
+                )}
+              </div>
+              <div className="data-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Topic &amp; Format</th>
+                      <th>Your Submission</th>
+                      <th>Grading Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {res.breakdown.map((item, i) => {
+                      const matchedQ = questions.find((q) => q.id === item.questionId);
+                      const qType = String(item.type || matchedQ?.type || 'mcq').toLowerCase();
+                      const rubricGrade = savedRubricGrades[item.questionId] || item.rubricGrade || null;
+
+                      if (qType === 'essay') {
+                        const localAns = answers[item.questionId];
+                        const essayStr =
+                          typeof localAns === 'string'
+                            ? localAns
+                            : localAns?.essayText ?? localAns?.text ?? item.essayText ?? '';
+                        const wCount = item.wordCount ?? countTextWords(essayStr);
+                        const authScore =
+                          item.authorshipIntegrityScore ??
+                          item.forensics?.authorshipIntegrityScore ??
+                          item.essayForensics?.authorshipIntegrityScore ??
+                          localAns?.essayForensics?.authorshipIntegrityScore ??
+                          localAns?.forensics?.authorshipIntegrityScore ??
+                          null;
+                        const isGraded = Boolean(
+                          rubricGrade ||
+                            (!item.pendingManualReview &&
+                              !item.pendingRubric &&
+                              item.status !== 'pending_rubric' &&
+                              (item.earnedPoints != null || item.awardedPoints != null))
+                        );
+                        const ptsEarned = rubricGrade?.awardedPoints ?? item.earnedPoints ?? item.awardedPoints;
+                        const ptsMax = rubricGrade?.maxPoints ?? item.maxPoints ?? matchedQ?.maxPoints ?? 30;
+                        return (
+                          <tr key={item.questionId || i}>
+                            <td className="mono">{i + 1}</td>
+                            <td>
+                              <div className="row-wrap" style={{ gap: '6px' }}>
+                                <span>{item.topic || matchedQ?.topic || `Executive Memo ${i + 1}`}</span>
+                                <span className="badge badge--gold mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                                  ESSAY
+                                </span>
+                              </div>
+                            </td>
+                            <td className="mono text-xs">
+                              {wCount > 0 ? `${wCount} words` : 'Empty'}
+                              {authScore != null ? ` · Authorship ${authScore}/100` : ''}
+                            </td>
+                            <td>
+                              {isGraded ? (
+                                <span className="badge badge--clear mono">
+                                  Rubric Graded ({ptsEarned}/{ptsMax} pts)
+                                </span>
+                              ) : (
+                                <span className="badge badge--gold mono">
+                                  Pending Faculty Rubric ({ptsMax} pts)
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      if (qType === 'spreadsheet') {
+                        const matchedTargets = item.matchedCells ?? item.matchedTargets ?? item.passedTargets ?? null;
+                        const totalTargets = item.totalTargets ?? null;
+                        const ptsEarned = item.earnedPoints ?? item.awardedPoints ?? null;
+                        const ptsMax = item.maxPoints ?? matchedQ?.maxPoints ?? null;
+                        const passedAll =
+                          Boolean(item.isCorrect ?? item.correct) ||
+                          (totalTargets > 0 && matchedTargets === totalTargets);
+                        const partial =
+                          !passedAll &&
+                          ((matchedTargets != null && matchedTargets > 0) ||
+                            (ptsEarned != null && ptsEarned > 0));
+                        return (
+                          <tr key={item.questionId || i}>
+                            <td className="mono">{i + 1}</td>
+                            <td>
+                              <div className="row-wrap" style={{ gap: '6px' }}>
+                                <span>{item.topic || matchedQ?.topic || `Financial Model ${i + 1}`}</span>
+                                <span className="badge badge--navy mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                                  MODEL
+                                </span>
+                              </div>
+                            </td>
+                            <td className="mono text-xs">
+                              {matchedTargets != null && totalTargets != null
+                                ? `${matchedTargets}/${totalTargets} target cells matched`
+                                : ptsEarned != null && ptsMax != null
+                                ? `${ptsEarned}/${ptsMax} pts`
+                                : 'Financial grid submitted'}
+                            </td>
+                            <td>
+                              <span
+                                className={`badge mono ${
+                                  passedAll ? 'badge--clear' : partial ? 'badge--elevated' : 'badge--high'
+                                }`}
+                              >
+                                {passedAll
+                                  ? ptsEarned != null && ptsMax != null
+                                    ? `Verified (${ptsEarned}/${ptsMax} pts)`
+                                    : 'Verified'
+                                  : partial
+                                  ? ptsEarned != null && ptsMax != null
+                                    ? `Partial (${ptsEarned}/${ptsMax} pts)`
+                                    : 'Partial Credit'
+                                  : 'Incorrect'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      return (
+                        <tr key={item.questionId || i}>
+                          <td className="mono">{i + 1}</td>
+                          <td>
+                            <div className="row-wrap" style={{ gap: '6px' }}>
+                              <span>{item.topic || matchedQ?.topic || `Case Question ${i + 1}`}</span>
+                              {hasMixedTypes && (
+                                <span className="badge mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                                  MCQ
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="mono">
+                            {item.selectedOption != null ? OPTION_LETTERS[item.selectedOption] : 'Unanswered'}
+                          </td>
+                          <td>
+                            <span className={`badge ${(item.isCorrect ?? item.correct) ? 'badge--clear' : 'badge--high'}`}>
+                              {(item.isCorrect ?? item.correct) ? 'Correct' : 'Incorrect'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* v3.0 Academic Integrity Due-Process Statement / Appeal Panel */}
+          {(() => {
+            const activeAppeal = submittedAppeal || session?.studentAppeal || null;
+            return (
+              <section className="appeal-panel stack-sm" aria-label="Academic Integrity Due-Process Statement">
+                <div className="row-between">
+                  <div className="row" style={{ gap: '8px' }}>
+                    <Scale size={18} color="var(--accent-navy)" />
+                    <div>
+                      <h3 style={{ fontSize: '1.05rem' }}>Academic Integrity Due-Process Statement / Appeal</h3>
+                      <p className="text-xs text-muted">
+                        Southern College guarantees human-in-the-loop faculty review before any academic action. Composite Trust: <strong className="mono">{trust}/100 ({risk})</strong>.
+                      </p>
+                    </div>
+                  </div>
+                  {activeAppeal && (
+                    <span className="badge badge--gold mono">
+                      APPEAL ATTACHED · PENDING FACULTY REVIEW
+                    </span>
+                  )}
+                </div>
+
+                {activeAppeal ? (
+                  <div className="appeal-statement-box stack-sm">
+                    <div className="row-between text-xs text-muted">
+                      <span>
+                        <strong>Formal Candidate Statement Recorded</strong>
+                      </span>
+                      <span className="mono">
+                        Submitted {activeAppeal.submittedAt ? new Date(activeAppeal.submittedAt).toLocaleString() : 'Just now'}
+                      </span>
+                    </div>
+                    <p className="text-sm" style={{ color: 'var(--ink-primary)', whiteSpace: 'pre-wrap' }}>
+                      {activeAppeal.statement}
+                    </p>
+                    <div className="text-xs text-muted">
+                      This statement has been sealed into your cryptographic audit dossier and surfaced to Southern College MBA faculty reviewers.
+                    </div>
+                  </div>
+                ) : (
+                  <form className="stack-sm" onSubmit={handleSubmitAppeal}>
+                    <label className="form-label" htmlFor="student-appeal-statement">
+                      Optional Contextual Explanation or Due-Process Appeal
+                    </label>
+                    <textarea
+                      id="student-appeal-statement"
+                      className="textarea"
+                      rows={3}
+                      value={appealStatement}
+                      onChange={(e) => setAppealStatement(e.target.value)}
+                      placeholder="Explain any environmental interruption, hardware disconnect, lighting issue, or accommodation context you want faculty reviewers to consider alongside your session timeline..."
+                    />
+                    {appealError && (
+                      <div className="callout callout--danger text-xs" role="alert">
+                        <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                        <span>{appealError}</span>
+                      </div>
+                    )}
+                    <div className="row-between">
+                      <span className="text-xs text-muted">
+                        Attached directly to your immutable audit dossier for Dr. Arthur Reynolds &amp; MBA Faculty review.
+                      </span>
+                      <button
+                        type="submit"
+                        className="btn btn--secondary btn--sm"
+                        disabled={appealSubmitting || !appealStatement.trim()}
+                      >
+                        <FileText size={14} />
+                        {appealSubmitting ? 'Submitting Statement...' : 'Submit Due-Process Statement'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </section>
+            );
+          })()}
+
+          <div className="row-between" style={{ paddingTop: '8px' }}>
+            <button type="button" className="btn btn--secondary" onClick={() => navigate('/')}>
+              <BookOpen size={15} /> Return to Student Portal
+            </button>
+            <button type="button" className="btn btn--primary" onClick={() => navigate('/proctor')}>
+              <Award size={15} /> Inspect Full Audit Dossier in Proctor Command <ArrowRight size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // STAGE 2: Active Locked-Down MBA Examination Room
+  const answeredCount = questions.filter((q) => isQuestionAnswered(q, answers[q.id])).length;
+  const allowCalculator = exam?.allowCalculator ?? exam?.allow_calculator ?? true;
+  const allowScratchpad = exam?.allowScratchpad ?? exam?.allow_scratchpad ?? true;
+  const preset = ACCOMMODATION_PRESETS[accommodationKey] || ACCOMMODATION_PRESETS.none;
+  const allowBreaks = Boolean(
+    preset.allowBreaks ||
+      session?.onboarding?.accommodations?.allowBreaks ||
+      studentUser?.accommodations?.allowBreaks
+  );
+  const micHasIssue = Boolean(!demoHardwareMode && mediaStream && audioStats.micHealth && audioStats.micHealth !== 'ok');
+  const showHardwareRecoveryBanner = Boolean(!demoHardwareMode && (hardwareIssue || micHasIssue));
+
+  return (
+    <div className="stack-md">
+      {/* Dual-Layer Layer 2 Canvas Micro-Dot Visual Watermark (Defeats Smartphone Screen Photography) */}
+      <ForensicWatermarkOverlay
+        visualWatermark={session.visualWatermark}
+        sessionId={session.id}
+        studentCode={studentUser?.studentIdCode}
+        inspectMode={watermarkInspectMode}
+      />
+
+      {/* Exam Top Header Bar */}
+      <div className="exam-topbar">
+        <div>
+          <div className="row-wrap" style={{ gap: '8px' }}>
+            <span className="badge badge--navy mono">{exam?.code || 'MBA'}</span>
+            <h1 style={{ fontSize: '1.15rem' }}>{exam?.title}</h1>
+            {preset.id !== 'none' && (
+              <span className="badge badge--gold">{preset.label}</span>
+            )}
+          </div>
+          <div className="text-xs text-muted" style={{ marginTop: '3px' }}>
+            Candidate: {studentUser?.name} · {answeredCount} of {questions.length} answered · Dual-Layer Watermark{' '}
+            <span className="mono">{session.visualWatermark?.code || 'ACTIVE'}</span>
+          </div>
+        </div>
+
+        <div className="row-wrap">
+          <div
+            className={`exam-timer-box ${
+              session?.status === 'on_break' || session?.status === 'paused'
+                ? 'exam-timer-box--frozen'
+                : remainingSec < 300
+                ? 'exam-timer-box--urgent'
+                : ''
+            }`}
+            aria-label="Time remaining"
+          >
+            <Clock size={16} />
+            <span>{formatCountdown(remainingSec)}</span>
+            {(session?.status === 'on_break' || session?.status === 'paused') && (
+              <span className="text-xs mono" style={{ opacity: 0.85 }}>
+                {session.status === 'on_break' ? '· BREAK FROZEN' : '· PAUSED'}
+              </span>
+            )}
+          </div>
+
+          {allowBreaks && session?.status === 'in_progress' && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={handleStartBreak}
+              disabled={breakBusy}
+              title="Take an approved ADA supervised accommodation break with zero exam clock loss"
+            >
+              <Coffee size={15} />
+              <span>{breakBusy ? 'Starting Break...' : 'Supervised Break'}</span>
+            </button>
+          )}
+
+          {(allowCalculator || allowScratchpad) && (
+            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setCalcOpen(true)}>
+              <Calculator size={15} /> Calculator &amp; Notes
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={() => {
+              setChatOpen(true);
+              setUnreadChat(0);
+            }}
+          >
+            <MessageSquare size={15} />
+            <span>Proctor Chat</span>
+            {unreadChat > 0 && (
+              <span className="badge badge--high mono" style={{ padding: '1px 6px' }}>
+                {unreadChat}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            onClick={() => setSubmitConfirmOpen(true)}
+            disabled={submitting}
+          >
+            <Send size={14} /> Submit Exam
+          </button>
+        </div>
+      </div>
+
+      {/* v3.0 Concurrent Login Security Alert Banner (active lease holder notification) */}
+      {securityNotice && (
+        <div className="callout callout--danger row-between" role="alert">
+          <div className="row" style={{ gap: '10px' }}>
+            <ShieldAlert size={18} style={{ flexShrink: 0 }} />
+            <span className="text-sm">{securityNotice}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={() => setSecurityNotice('')}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* v3.0 Non-Punitive Hardware Camera / Microphone Auto-Healing Recovery Banner */}
+      {showHardwareRecoveryBanner && (
+        <div className="hardware-recovery-banner" role="status">
+          <div className="row" style={{ gap: '12px', alignItems: 'flex-start' }}>
+            <VideoOff size={18} color="var(--status-elevated)" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <strong className="text-sm" style={{ color: '#794709' }}>
+                Webcam / Microphone Interrupted — Attempting Auto-Recovery
+              </strong>
+              <p className="text-xs" style={{ color: '#794709', marginTop: '2px' }}>
+                {hardwareIssue?.reason ||
+                  (audioStats.micHealth === 'disconnected'
+                    ? 'Microphone track disconnected or unplugged.'
+                    : audioStats.micHealth === 'zero_signal'
+                    ? 'No microphone audio signal detected for 10+ seconds (check OS/hardware mute switch).'
+                    : 'Microphone appears muted at the OS or hardware level.')}{' '}
+                No integrity penalty is applied while troubleshooting hardware.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn--gold btn--sm"
+            onClick={() => handleReconnectHardware({ auto: false })}
+            disabled={reconnectingHardware}
+          >
+            <RefreshCw size={14} />
+            {reconnectingHardware ? 'Reconnecting Hardware...' : 'Reconnect Hardware'}
+          </button>
+        </div>
+      )}
+
+      {/* Proctor Warnings, Live WebRTC Video Pop-In Banner, Chat Drawer & Pause Modal */}
+      <ProctorChatDrawer
+        open={chatOpen}
+        onClose={(arg) => {
+          if (arg === 'open-chat') {
+            setChatOpen(true);
+            setUnreadChat(0);
+          } else {
+            setChatOpen(false);
+          }
+        }}
+        messages={chatMessages}
+        onSendMessage={handleSendStudentChat}
+        senderRole="student"
+        intervention={intervention}
+        onDismissWarning={() => setIntervention(null)}
+        onReturnPortal={() => navigate('/')}
+        webrtcCall={webrtcCall}
+        onAcceptWebrtcCall={handleAcceptWebrtcCall}
+        onHangupWebrtcCall={() => handleHangupWebrtcCall(true)}
+      />
+
+      {/* Calm Edge-ONNX Telemetry Transparency Bar + TCN-30x24 Attention + Red-Team Eval Drawer */}
+      <LiveTelemetryHud
+        videoRef={videoRef}
+        overlayCanvasRef={overlayCanvasRef}
+        cameraActive={Boolean(mediaStream)}
+        demoMode={demoHardwareMode}
+        showOverlay={showOverlay}
+        onToggleOverlay={() => setShowOverlay((v) => !v)}
+        companionConnected={companionConnected}
+        companionReconnecting={companionReconnecting}
+        companionGraceMs={companionGraceMs}
+        companionBattery={companionBattery}
+        companionThumbnail={companionThumbnail}
+        companionTilt={companionTilt}
+        gazeCalibrated={gazeCalibrated}
+        liveAudioActive={Boolean(mediaStream && !demoHardwareMode)}
+        audioStats={audioStats}
+        visionStats={visionStats}
+        loadedModels={loadedModels}
+        onnxResult={onnxResult}
+        onnxBackend={onnxStatus.backend}
+        offlineStatus={offlineStatus}
+        watermarkInspectMode={watermarkInspectMode}
+        onToggleWatermarkInspect={() => setWatermarkInspectMode((v) => !v)}
+        onSimulateOfflineDrop={handleSimulateOfflineDrop}
+        onRedTeamTrigger={handleRedTeamTrigger}
+        onUploadYoloModel={handleUploadYoloModel}
+        yoloStatus={yoloStatus}
+        deterministicMetrics={deterministicMetrics}
+      />
+
+      {error && (
+        <div className="callout callout--danger" role="alert">
+          <AlertTriangle size={16} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Main Split Workspace: Case Question Canvas + Navigator Palette */}
+      <div className="exam-workspace">
+        {currentQuestion ? (
+          <article className="question-card" aria-label={`Question ${currentIdx + 1}`}>
+            <div className="question-header">
+              <div className="row-wrap">
+                <span className="badge badge--navy mono">
+                  QUESTION {currentIdx + 1} OF {questions.length}
+                </span>
+                {currentQuestion.type === 'spreadsheet' && (
+                  <span className="badge badge--navy mono">FINANCIAL MODEL</span>
+                )}
+                {currentQuestion.type === 'essay' && (
+                  <span className="badge badge--gold mono">EXECUTIVE MEMO</span>
+                )}
+                {currentQuestion.topic && (
+                  <span className="badge badge--gold">{currentQuestion.topic}</span>
+                )}
+                {currentQuestion.maxPoints != null && (
+                  <span className="text-xs text-muted mono">
+                    {currentQuestion.maxPoints} pts
+                  </span>
+                )}
+                {currentQuestion.difficulty && (
+                  <span className="text-xs text-muted mono">
+                    Level: {currentQuestion.difficulty}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className={`btn btn--sm ${flagged[currentQuestion.id] ? 'btn--gold' : 'btn--secondary'}`}
+                onClick={toggleFlagQuestion}
+                aria-pressed={Boolean(flagged[currentQuestion.id])}
+              >
+                <Flag size={14} />
+                <span>{flagged[currentQuestion.id] ? 'Flagged for Review' : 'Flag for Review'}</span>
+              </button>
+            </div>
+
+            {/* Watermarked MBA Case Stem — Zero-width steganographic watermark preserved verbatim */}
+            <div className="question-stem">
+              {currentQuestion.stem || currentQuestion.prompt || currentQuestion.text}
+            </div>
+
+            {/* Question Input Surface: Spreadsheet Model | Executive Memo Essay | Shuffled MCQ */}
+            {currentQuestion.type === 'spreadsheet' ? (
+              <SpreadsheetQuestion
+                question={currentQuestion}
+                value={answers[currentQuestion.id]}
+                disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
+                onChange={(payload) => handleSpreadsheetChange(currentQuestion, payload)}
+              />
+            ) : currentQuestion.type === 'essay' ? (
+              <EssayQuestion
+                question={currentQuestion}
+                value={answers[currentQuestion.id]}
+                disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
+                onChange={(payload) => handleEssayChange(currentQuestion, payload)}
+              />
+            ) : (
+              /* Multiple-Choice Options (Deterministic Per-Session Shuffled Order -> Canonical Grading Index) */
+              <div className="option-list" role="radiogroup" aria-label="Answer choices">
+                {currentDisplayOptions.map((opt) => {
+                  const savedVal = answers[currentQuestion.id];
+                  const selected =
+                    savedVal !== undefined &&
+                    savedVal !== null &&
+                    Number(savedVal) === Number(opt.canonicalIndex);
+                  return (
+                    <button
+                      key={`${currentQuestion.id}-${opt.displayIndex}-${opt.canonicalIndex}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`option-row ${selected ? 'option-row--selected' : ''}`}
+                      onClick={() => handleSelectOption(opt.canonicalIndex, opt.displayIndex)}
+                    >
+                      <span className="option-letter">{OPTION_LETTERS[opt.displayIndex] || opt.displayIndex + 1}</span>
+                      <span style={{ lineHeight: 1.5 }}>{opt.text}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="question-nav-footer">
+              <button
+                type="button"
+                className="btn btn--secondary"
+                disabled={currentIdx === 0}
+                onClick={() => navigateQuestion(currentIdx - 1)}
+              >
+                <ChevronLeft size={15} /> Previous Case
+              </button>
+
+              <span className="text-xs text-muted mono">
+                {(() => {
+                  const savedVal = answers[currentQuestion.id];
+                  if (currentQuestion.type === 'spreadsheet') {
+                    const cells = savedVal?.spreadsheetCells || savedVal?.cells || {};
+                    const filledCount = Object.values(cells).filter(
+                      (v) => v !== null && v !== undefined && String(v).trim() !== ''
+                    ).length;
+                    return filledCount > 0
+                      ? `Model auto-saved (${filledCount} cell${filledCount === 1 ? '' : 's'})`
+                      : 'Enter values or formulas to auto-save';
+                  }
+                  if (currentQuestion.type === 'essay') {
+                    const txt =
+                      typeof savedVal === 'string'
+                        ? savedVal
+                        : savedVal?.essayText ?? savedVal?.text ?? '';
+                    const wc = countTextWords(txt);
+                    return wc > 0
+                      ? `Executive memo auto-saved (${wc} word${wc === 1 ? '' : 's'})`
+                      : 'Begin drafting memo to auto-save';
+                  }
+                  if (savedVal === undefined || savedVal === null) {
+                    return 'Select an option to auto-save';
+                  }
+                  const matched = currentDisplayOptions.find(
+                    (o) => Number(o.canonicalIndex) === Number(savedVal)
+                  );
+                  const letter = matched
+                    ? OPTION_LETTERS[matched.displayIndex] || matched.displayIndex + 1
+                    : OPTION_LETTERS[savedVal] || savedVal;
+                  return `Saved Option ${letter}`;
+                })()}
+              </span>
+
+              {currentIdx < questions.length - 1 ? (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => navigateQuestion(currentIdx + 1)}
+                >
+                  Next Case <ChevronRight size={15} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  onClick={() => setSubmitConfirmOpen(true)}
+                >
+                  Review &amp; Submit <Send size={14} />
+                </button>
+              )}
+            </div>
+          </article>
+        ) : (
+          <div className="surface-panel">No questions loaded for this examination.</div>
+        )}
+
+        {/* Right Sidebar: Question Palette & Progress */}
+        <aside className="surface-panel surface-panel--compact stack-md" aria-label="Question Navigator">
+          <div>
+            <div className="row-between">
+              <h4>Question Navigator</h4>
+              <span className="mono text-xs text-muted">
+                {answeredCount}/{questions.length}
+              </span>
+            </div>
+            <div className="audio-meter-track" style={{ marginTop: '8px', height: '7px' }}>
+              <div
+                className="audio-meter-fill"
+                style={{
+                  width: `${questions.length ? Math.round((answeredCount / questions.length) * 100) : 0}%`,
+                  background: 'var(--accent-navy)',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="palette-grid">
+            {questions.map((q, idx) => {
+              const isCurr = idx === currentIdx;
+              const isAns = isQuestionAnswered(q, answers[q.id]);
+              const isFlg = Boolean(flagged[q.id]);
+              const typeLabel =
+                q.type === 'spreadsheet'
+                  ? 'Financial Model'
+                  : q.type === 'essay'
+                  ? 'Executive Memo'
+                  : 'Multiple Choice';
+              return (
+                <button
+                  key={q.id || idx}
+                  type="button"
+                  className={`palette-btn ${
+                    isCurr ? 'palette-btn--current' : isAns ? 'palette-btn--answered' : ''
+                  }`}
+                  onClick={() => navigateQuestion(idx)}
+                  title={`Q${idx + 1} (${typeLabel})`}
+                  aria-label={`Question ${idx + 1} (${typeLabel})${isAns ? ', answered' : ''}${isFlg ? ', flagged' : ''}`}
+                >
+                  {idx + 1}
+                  {isFlg && <span className="palette-flag-dot" title="Flagged for review" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="stack-sm text-xs text-muted" style={{ borderTop: '1px solid var(--border-hairline)', paddingTop: '12px' }}>
+            <div className="row" style={{ gap: '8px' }}>
+              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--accent-navy)', display: 'inline-block' }} />
+              <span>Current Question</span>
+            </div>
+            <div className="row" style={{ gap: '8px' }}>
+              <span style={{ width: '12px', height: '12px', borderRadius: '3px', background: 'var(--accent-navy-wash)', border: '1px solid var(--border-navy-tint)', display: 'inline-block' }} />
+              <span>Answered ({answeredCount})</span>
+            </div>
+            <div className="row" style={{ gap: '8px' }}>
+              <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--accent-gold)', display: 'inline-block' }} />
+              <span>Flagged ({Object.values(flagged).filter(Boolean).length})</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn--primary btn--block"
+            onClick={() => setSubmitConfirmOpen(true)}
+            disabled={submitting}
+          >
+            <Send size={14} /> Finish &amp; Submit Exam
+          </button>
+        </aside>
+      </div>
+
+      {/* Permitted Financial Calculator & Scratchpad Drawer */}
+      <FinancialCalculator
+        open={calcOpen}
+        onClose={() => setCalcOpen(false)}
+        sessionId={session.id}
+        allowCalculator={allowCalculator}
+        allowScratchpad={allowScratchpad}
+      />
+
+      {/* Submit Confirmation Modal */}
+      {submitConfirmOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="submit-confirm-title">
+          <div className="modal-card stack-md" style={{ borderTopColor: 'var(--accent-navy)' }}>
+            <h2 id="submit-confirm-title">Submit MBA Examination?</h2>
+            <p className="text-sm text-muted">
+              You have answered <strong className="mono">{answeredCount}</strong> of{' '}
+              <strong className="mono">{questions.length}</strong> case questions
+              {Object.values(flagged).filter(Boolean).length > 0
+                ? ` (${Object.values(flagged).filter(Boolean).length} flagged for review)`
+                : ''}
+              . Once submitted, your answers will be graded and your session will undergo Tier 3 contextual integrity verification.
+            </p>
+            {answeredCount < questions.length && (
+              <div className="callout callout--warn text-xs">
+                <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                <span>You still have {questions.length - answeredCount} unanswered question(s).</span>
+              </div>
+            )}
+            <div className="row-between">
+              <button type="button" className="btn btn--secondary" onClick={() => setSubmitConfirmOpen(false)}>
+                Return to Exam
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={handleSubmitExam}
+                disabled={submitting}
+              >
+                {submitting ? 'Grading & Adjudicating...' : 'Confirm Final Submission'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v3.0 Supervised Accommodation Break Active Overlay (Zero Clock Loss + Identity Re-Verification) */}
+      {session?.status === 'on_break' && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="supervised-break-title">
+          <div className="modal-card break-overlay-card stack-md">
+            <div className="row-between">
+              <div>
+                <div className="page-eyebrow">Approved ADA Accommodation · Zero Clock Loss</div>
+                <h2 id="supervised-break-title" style={{ fontSize: '1.3rem' }}>
+                  Supervised Accommodation Break Active
+                </h2>
+              </div>
+              <span className="badge badge--gold mono">
+                <Coffee size={13} /> BREAK #{session.breakCount || 1}
+              </span>
+            </div>
+
+            <div className="break-timer-readout">
+              <div>
+                <div className="telemetry-stat-label">Elapsed Break Duration</div>
+                <div className="mono" style={{ fontSize: '1.85rem', fontWeight: 700, color: 'var(--ink-primary)' }}>
+                  {formatCountdown(breakElapsedSec)}
+                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div className="telemetry-stat-label">Server Exam Clock (Frozen)</div>
+                <div className="mono" style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--status-clear)' }}>
+                  {formatCountdown(remainingSec)} remaining
+                </div>
+                <span className="text-xs text-muted">100% break duration credited back</span>
+              </div>
+            </div>
+
+            <p className="text-sm text-muted" style={{ lineHeight: 1.55 }}>
+              Examination questions are concealed and edge-violation alerts are paused while you take your approved break. When you return to your desk, center your face in frame and click below to re-verify your identity and resume.
+            </p>
+
+            {mediaStream && (
+              <div className="camera-viewport" style={{ maxHeight: '185px' }}>
+                <video ref={breakVideoRef} autoPlay playsInline muted />
+                <span className="camera-hud-tag">IDENTITY RE-VERIFICATION READY</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="btn btn--primary btn--lg btn--block"
+              onClick={handleEndBreak}
+              disabled={breakBusy}
+            >
+              <ScanFace size={17} />
+              {breakBusy ? 'Re-Verifying Identity & Resuming...' : 'Return & Re-Verify Identity'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* v3.0 Single-Active-Session Lease Conflict Modal */}
+      {renderLeaseConflictModal()}
+    </div>
+  );
+}

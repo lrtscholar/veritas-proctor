@@ -1,0 +1,72 @@
+{
+  "name": "veritas-proctor-sentinel-desktop",
+  "version": "4.0.0",
+  "private": true,
+  "type": "module",
+  "description": "VeritasProctor Sentinel Desktop — Native Cross-Platform Kiosk Browser & OS Threat Sentinel for Southern College MBA Proctored Assessments",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "sentinel:scan": "node osSentinel.js",
+    "build:win": "electron-builder --win nsis",
+    "build:mac": "electron-builder --mac dmg",
+    "build:linux": "electron-builder --linux AppImage",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "electron": "^33.2.0"
+  },
+  "devDependencies": {
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "edu.southerncollege.veritasproctor.sentinel",
+    "productName": "VeritasProctor Sentinel",
+    "copyright": "Copyright © Southern College School of Business",
+    "files": [
+      "main.js",
+      "preload.js",
+      "osSentinel.js",
+      "package.json",
+      "README.md"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64", "arm64"]
+        }
+      ],
+      "artifactName": "VeritasProctor-Sentinel-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "category": "public.app-category.education",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["universal"]
+        }
+      ],
+      "artifactName": "VeritasProctor-Sentinel-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "category": "Education",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64", "arm64"]
+        }
+      ],
+      "artifactName": "VeritasProctor-Sentinel-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

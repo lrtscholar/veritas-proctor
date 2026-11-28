@@ -1,0 +1,49 @@
+# =============================================================================
+# VeritasProctor v2.0 — Caddy 2 Automatic HTTPS & WebSocket Reverse Proxy
+#
+# Set VERITAS_DOMAIN=exams.southerncollege.edu for automatic Let's Encrypt TLS,
+# or leave unset ("localhost") for Caddy internal HTTPS local testing.
+# =============================================================================
+
+{$VERITAS_DOMAIN:localhost} {
+	# Native Caddy 2 zstd + gzip compression (add `br` if using a custom xcaddy brotli build)
+	encode zstd gzip
+
+	# Security & hardware sensor permission headers for primary webcam,
+	# screen-share, and mobile smartphone companion camera + gyroscope sensors
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), gyroscope=(self), accelerometer=(self), fullscreen=(self)"
+		-Server
+	}
+
+	# Long-term immutable caching for local Apache-2.0/MIT Edge AI weights & WASM runtimes
+	@edge_ai_assets {
+		path /models/* /ort/* /mediapipe/*
+	}
+	header @edge_ai_assets {
+		Cache-Control "public, max-age=31536000, immutable"
+		Cross-Origin-Resource-Policy "same-origin"
+	}
+
+	# Real-time WebSocket hub (/ws) for dual-camera telemetry, TCN attention & WebRTC signaling
+	@websocket {
+		path /ws /ws/*
+	}
+	reverse_proxy @websocket veritas-proctor:3001 {
+		flush_interval -1
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+
+	# REST API, RFC 7517 /.well-known/jwks.json, SEB downloads & SPA assets
+	reverse_proxy veritas-proctor:3001 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+}
