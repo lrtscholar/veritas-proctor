@@ -1,14 +1,16 @@
 /**
- * VeritasProctor v3.0 — Off-Main-Thread ONNX Runtime Web Worker
+ * VeritasProctor v7.0 — Off-Main-Thread ONNX Runtime Web Worker
  * ==============================================================
  * Dedicated ES module Web Worker hosting `onnxruntime-web` inference for:
- *   - Primary v2.0/v3.0 1D Dilated TCN + Temporal Attention model
- *     (`/models/integrity_temporal_tcn.onnx`, input `[1, 30, 24]`)
- *   - Legacy v1.0 16-feature MLP fallback model
- *     (`/models/integrity_decision.onnx`, input `[1, 16]`)
+ *   1. Preferred v7.0 32-feature Neuro-Symbolic 1D Dilated TCN + Temporal Attention model
+ *      (`/models/integrity_temporal_tcn_v7.onnx`, input `[1, 30, 32]`)
+ *   2. Warm fallback / v2.0 24-feature 1D Dilated TCN + Temporal Attention model
+ *      (`/models/integrity_temporal_tcn.onnx`, input `[1, 30, 24]`)
+ *   3. Legacy v1.0 16-feature MLP fallback model
+ *      (`/models/integrity_decision.onnx`, input `[1, 16]`)
  *
  * Protocol:
- *   Incoming: { id, type: 'init' | 'predict_tcn' | 'predict_mlp' | 'dispose', payload }
+ *   Incoming: { id, type: 'init' | 'predict_tcn_v7' | 'predict_tcn' | 'predict_mlp' | 'dispose', payload }
  *   Outgoing: { id, ok: true, data } | { id, ok: false, error }
  *   Uses zero-copy transferable Float32Array buffers for inference inputs & outputs.
  */
@@ -19,13 +21,16 @@ const ort = ortNamespace?.InferenceSession
   ? ortNamespace
   : ortNamespace?.default || ortNamespace;
 
+const DEFAULT_TCN_V7_MODEL_URL = '/models/integrity_temporal_tcn_v7.onnx';
 const DEFAULT_TCN_MODEL_URL = '/models/integrity_temporal_tcn.onnx';
 const DEFAULT_LEGACY_MODEL_URL = '/models/integrity_decision.onnx';
 const DEFAULT_WASM_PATHS = '/ort/';
 const TEMPORAL_WINDOW_STEPS = 30;
+const TEMPORAL_V7_FEATURE_COUNT = 32;
 const TEMPORAL_FEATURE_COUNT = 24;
 const LEGACY_FEATURE_COUNT = 16;
 
+let tcnV7Session = null;
 let tcnSession = null;
 let legacySession = null;
 let executionProvider = 'wasm';
@@ -71,7 +76,7 @@ async function createSessionWithProviders(modelUrl) {
 }
 
 function releaseSessions() {
-  for (const sess of [tcnSession, legacySession]) {
+  for (const sess of [tcnV7Session, tcnSession, legacySession]) {
     if (sess && typeof sess.release === 'function') {
       try {
         sess.release();
@@ -80,6 +85,7 @@ function releaseSessions() {
       }
     }
   }
+  tcnV7Session = null;
   tcnSession = null;
   legacySession = null;
 }
@@ -93,30 +99,44 @@ async function handleInit(payload = {}) {
   try {
     releaseSessions();
 
+    const tcnV7ModelUrl = payload.tcnV7ModelUrl || DEFAULT_TCN_V7_MODEL_URL;
     const tcnModelUrl = payload.tcnModelUrl || DEFAULT_TCN_MODEL_URL;
     const legacyModelUrl = payload.legacyModelUrl || DEFAULT_LEGACY_MODEL_URL;
     const wasmPaths = payload.wasmPaths || DEFAULT_WASM_PATHS;
 
     configureOrtEnv(wasmPaths);
 
+    let tcnV7Error = null;
     let tcnError = null;
     let legacyError = null;
 
-    // 1. Primary 1D Dilated TCN + Additive Temporal Attention ONNX model
+    // 1. Preferred v7.0 32-feature Neuro-Symbolic TCN + Additive Temporal Attention ONNX model
+    try {
+      const createdV7 = await createSessionWithProviders(tcnV7ModelUrl);
+      tcnV7Session = createdV7.session;
+      executionProvider = createdV7.provider;
+    } catch (err) {
+      tcnV7Session = null;
+      tcnV7Error = err?.message || String(err);
+    }
+
+    // 2. Warm fallback & backward-compatible v2.0 24-feature TCN + Attention ONNX model
     try {
       const created = await createSessionWithProviders(tcnModelUrl);
       tcnSession = created.session;
-      executionProvider = created.provider;
+      if (!tcnV7Session) {
+        executionProvider = created.provider;
+      }
     } catch (err) {
       tcnSession = null;
       tcnError = err?.message || String(err);
     }
 
-    // 2. Fallback / backward-compatible 16-feature MLP ONNX model
+    // 3. Legacy v1.0 16-feature MLP ONNX model
     try {
       const createdLegacy = await createSessionWithProviders(legacyModelUrl);
       legacySession = createdLegacy.session;
-      if (!tcnSession) {
+      if (!tcnV7Session && !tcnSession) {
         executionProvider = createdLegacy.provider;
       }
     } catch (err) {
@@ -124,19 +144,27 @@ async function handleInit(payload = {}) {
       legacyError = err?.message || String(err);
     }
 
-    if (!tcnSession && !legacySession) {
+    if (!tcnV7Session && !tcnSession && !legacySession) {
       throw new Error(
-        `Failed to load ONNX models in worker (TCN: ${tcnError || 'unknown'}; MLP: ${legacyError || 'unknown'}).`
+        `Failed to load ONNX models in worker (TCN-v7: ${tcnV7Error || 'unknown'}; TCN-v2: ${tcnError || 'unknown'}; MLP: ${legacyError || 'unknown'}).`
       );
     }
+
+    const modelArch = tcnV7Session
+      ? 'neuro-symbolic-tcn-30x32'
+      : tcnSession
+        ? 'tcn-attention-30x24'
+        : 'mlp-16x24x5';
 
     return {
       data: {
         ready: true,
+        tcnV7Ready: Boolean(tcnV7Session),
         tcnReady: Boolean(tcnSession),
         legacyReady: Boolean(legacySession),
         executionProvider,
-        modelArch: tcnSession ? 'tcn-attention-30x24' : 'mlp-16x24x5',
+        modelArch,
+        tcnV7Error,
         tcnError,
         legacyError,
       },
@@ -167,21 +195,17 @@ function toFloat32Array(input, expectedLength) {
   return normalized;
 }
 
-async function handlePredictTcn(payload = {}) {
-  if (!tcnSession) {
-    throw new Error('TCN ONNX session is not loaded in worker.');
-  }
-
+async function runTemporalSession(session, payload, defaultFeatures, modelArch) {
   const dims =
     Array.isArray(payload.dims) && payload.dims.length === 3
       ? payload.dims
-      : [1, TEMPORAL_WINDOW_STEPS, TEMPORAL_FEATURE_COUNT];
+      : [1, TEMPORAL_WINDOW_STEPS, defaultFeatures];
   const expectedLen = dims[0] * dims[1] * dims[2];
   const sequence = toFloat32Array(payload.sequence, expectedLen);
 
   const t0 = nowMs();
   const inputTensor = new ort.Tensor('float32', sequence, dims);
-  const outputs = await tcnSession.run({ sequence: inputTensor });
+  const outputs = await session.run({ sequence: inputTensor });
   const probTensor = outputs.probabilities || Object.values(outputs)[0];
   const attnTensor = outputs.attention_weights || Object.values(outputs)[1];
 
@@ -202,9 +226,52 @@ async function handlePredictTcn(payload = {}) {
       attentionWeights,
       inferenceMs,
       executionProvider,
+      modelArch,
     },
     transferables: [probabilities.buffer, attentionWeights.buffer],
   };
+}
+
+async function handlePredictTcnV7(payload = {}) {
+  if (!tcnV7Session) {
+    throw new Error('TCN v7 (30x32) ONNX session is not loaded in worker.');
+  }
+  return runTemporalSession(
+    tcnV7Session,
+    payload,
+    TEMPORAL_V7_FEATURE_COUNT,
+    'neuro-symbolic-tcn-30x32'
+  );
+}
+
+async function handlePredictTcn(payload = {}) {
+  const dims = Array.isArray(payload.dims) && payload.dims.length === 3 ? payload.dims : null;
+  const seqLen = payload.sequence?.length ?? (payload.sequence?.byteLength ? payload.sequence.byteLength / 4 : 0);
+  const wantsV7 =
+    (dims && dims[2] === TEMPORAL_V7_FEATURE_COUNT) ||
+    seqLen === TEMPORAL_WINDOW_STEPS * TEMPORAL_V7_FEATURE_COUNT;
+
+  if (wantsV7) {
+    if (!tcnV7Session) {
+      throw new Error('TCN v7 (30x32) ONNX session is not loaded in worker.');
+    }
+    return runTemporalSession(
+      tcnV7Session,
+      payload,
+      TEMPORAL_V7_FEATURE_COUNT,
+      'neuro-symbolic-tcn-30x32'
+    );
+  }
+
+  if (!tcnSession) {
+    throw new Error('TCN v2 (30x24) ONNX session is not loaded in worker.');
+  }
+  return runTemporalSession(
+    tcnSession,
+    payload,
+    TEMPORAL_FEATURE_COUNT,
+    'tcn-attention-30x24'
+  );
 }
 
 async function handlePredictMlp(payload = {}) {
@@ -233,6 +300,7 @@ async function handlePredictMlp(payload = {}) {
       probabilities,
       inferenceMs,
       executionProvider,
+      modelArch: 'mlp-16x24x5',
     },
     transferables: [probabilities.buffer],
   };
@@ -254,6 +322,8 @@ export async function processWorkerMessage(message) {
   switch (type) {
     case 'init':
       return handleInit(payload);
+    case 'predict_tcn_v7':
+      return handlePredictTcnV7(payload);
     case 'predict_tcn':
       return handlePredictTcn(payload);
     case 'predict_mlp':

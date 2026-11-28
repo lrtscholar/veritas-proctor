@@ -1,7 +1,7 @@
 /**
  * VeritasProctor Sentinel Desktop — Embedded Local AI + Deterministic Decision Engine
  * ====================================================================================
- * Version: 6.0.0
+ * Version: 7.0.0
  * Zero-external-dependency ES module running directly inside Electron's main process
  * (and standalone Node.js 22) with < 0.3 ms inference latency.
  *
@@ -9,6 +9,13 @@
  * 1. Deterministic Hard-Rule Layer:
  *    Zero-ambiguity triggers for high-stakes exam integrity threats:
  *    - Prohibited AI overlays (`Cluely`, `Interview Coder`, `ChatGPT`, `Claude`, etc.)
+ *    - Technique-based capture-excluded stealth overlays (`WDA_EXCLUDEFROMCAPTURE` 0x11,
+ *      macOS `kCGWindowSharingState === 0` / `windowLayer >= 25`, click-through floating
+ *      overlays) even when binaries are renamed (`RuntimeBroker.exe`) -> immediate
+ *      `os_overlay_ai` (`osRiskScore >= 95`, `TERMINATE_EXAM`)
+ *    - Confirmed live loopback HTTP local LLM servers (Ollama `/api/tags`, LM Studio /
+ *      llama.cpp / vLLM / Jan AI / LocalAI `/v1/models`) -> immediate `os_overlay_ai`
+ *      (`osRiskScore >= 95`, `TERMINATE_EXAM`)
  *    - Local LLM inference servers (`Ollama :11434`, `LM Studio :1234`, `vLLM :8000`, etc.)
  *    - Remote desktop control (`TeamViewer`, `AnyDesk`, `VNC :5900/:5901`, `RDP :3389`)
  *    - Virtual cameras / capture cards / BadUSB HID key-injectors / hot-plugged displays
@@ -26,8 +33,8 @@
  *
  * 3. Stateful `DesktopLocalDecisionEngine`:
  *    Maintains rolling shortcut/focus/clipboard/hardware counters and fuses
- *    real-time OS Sentinel ticks into actionable risk scores, trust scores,
- *    and proctoring enforcement actions.
+ *    real-time OS Sentinel ticks (including v7 stealth overlay & loopback LLM HTTP probes)
+ *    into actionable risk scores, trust scores, and proctoring enforcement actions.
  */
 
 import fs from 'node:fs';
@@ -62,7 +69,7 @@ export const OS_RISK_CLASSES = Object.freeze([
 
 export const MODEL_ARCHITECTURE = Object.freeze({
   modelName: 'VeritasDesktopSentinelMLP',
-  version: '6.0.0',
+  version: '7.0.0',
   inputDim: 12,
   hiddenDim: 16,
   numClasses: 4,
@@ -254,9 +261,16 @@ function evaluateDeterministicRules(vec, signals = {}) {
   const triggers = [];
   const sig = signals && typeof signals === 'object' ? signals : {};
 
-  // 1. Prohibited AI overlay / stealth assistant process
+  const stealthOverlays = Array.isArray(sig.stealthOverlayFindings)
+    ? sig.stealthOverlayFindings
+    : [];
+  const loopbackLlms = Array.isArray(sig.loopbackLlmFindings)
+    ? sig.loopbackLlmFindings
+    : [];
+
+  // 1. Prohibited AI overlay / stealth assistant process (name-based)
   const aiProcs = Array.isArray(sig.aiOverlayProcesses) ? sig.aiOverlayProcesses : [];
-  if (aiProcs.length > 0 || vec[0] >= 0.75) {
+  if (aiProcs.length > 0 || (vec[0] >= 0.75 && stealthOverlays.length === 0)) {
     const names = aiProcs.map((p) => (typeof p === 'string' ? p : p.label || p.processName || p.id)).slice(0, 3);
     triggers.push({
       id: 'PROHIBITED_AI_OVERLAY_PROCESS',
@@ -269,9 +283,35 @@ function evaluateDeterministicRules(vec, signals = {}) {
     });
   }
 
+  // 1b. Technique-based capture-excluded or stealth floating overlay window (renamed-binary resilient!)
+  if (stealthOverlays.length > 0) {
+    const hasCriticalStealth = stealthOverlays.some(
+      (o) =>
+        o?.severity === 'critical' ||
+        o?.id === 'stealth_wda_exclude_from_capture' ||
+        o?.id === 'stealth_macos_sharing_none_overlay'
+    );
+    const details = stealthOverlays
+      .map((o) => `${o?.processName || 'unknown'} [${o?.id || 'stealth_overlay'}]`)
+      .slice(0, 3);
+    triggers.push({
+      id: hasCriticalStealth
+        ? 'STEALTH_CAPTURE_EXCLUDED_OVERLAY_DETECTED'
+        : 'STEALTH_FLOATING_OVERLAY_DETECTED',
+      severity: hasCriticalStealth ? 'critical' : 'high',
+      category: 'stealth_overlay',
+      classHint: 'os_overlay_ai',
+      riskFloor: hasCriticalStealth ? 96 : 82,
+      label: hasCriticalStealth
+        ? 'Capture-Excluded Stealth Overlay Window Detected (Renamed-Binary Resilient)'
+        : 'Click-Through Floating Overlay Window Detected',
+      detail: `Technique match: ${details.join(', ')}`,
+    });
+  }
+
   // 2. Local LLM inference server listening (Ollama :11434, LM Studio :1234, vLLM, etc.)
   const llmPorts = Array.isArray(sig.localLlmPorts) ? sig.localLlmPorts : [];
-  if (llmPorts.length > 0 || vec[5] >= 0.75) {
+  if (llmPorts.length > 0 || (vec[5] >= 0.75 && loopbackLlms.length === 0)) {
     const labels = llmPorts
       .map((p) => (typeof p === 'object' ? `${p.label || 'Local LLM'} (:${p.port})` : `:${p}`))
       .slice(0, 3);
@@ -283,6 +323,28 @@ function evaluateDeterministicRules(vec, signals = {}) {
       riskFloor: 86,
       label: 'Local LLM Inference Port Listening',
       detail: labels.length > 0 ? `Listening: ${labels.join(', ')}` : 'Local LLM TCP port active',
+    });
+  }
+
+  // 2b. Confirmed live loopback HTTP Local-LLM inference API (Ollama /api/tags, OpenAI /v1/models)
+  if (loopbackLlms.length > 0) {
+    const labels = loopbackLlms
+      .map((l) => {
+        const modelsHint =
+          Array.isArray(l?.models) && l.models.length > 0
+            ? ` [${l.models.slice(0, 2).join(', ')}]`
+            : '';
+        return `${l?.provider || 'Local LLM'} (${l?.url || `:${l?.port || 'loopback'}`})${modelsHint}`;
+      })
+      .slice(0, 3);
+    triggers.push({
+      id: 'LIVE_LOOPBACK_LLM_API_CONFIRMED',
+      severity: 'critical',
+      category: 'local_llm',
+      classHint: 'os_overlay_ai',
+      riskFloor: 95,
+      label: 'Live Local LLM HTTP Inference Endpoint Confirmed',
+      detail: `Confirmed active API: ${labels.join(', ')}`,
     });
   }
 
@@ -555,8 +617,17 @@ function fuseNeuralAndDeterministic(vec, neuralResult, deterministicSignals = {}
   else if (osRiskScore >= 25) osRiskTier = 'ELEVATED';
 
   // Dominant class from neural softmax, safeguarded by critical deterministic rule hint
+  const hasStealthOverlayKill = deterministicTriggers.some(
+    (t) => t.id === 'STEALTH_CAPTURE_EXCLUDED_OVERLAY_DETECTED'
+  );
+  const hasLiveLoopbackLlmKill = deterministicTriggers.some(
+    (t) => t.id === 'LIVE_LOOPBACK_LLM_API_CONFIRMED'
+  );
+
   let dominantClass = neuralResult.dominantClass;
-  if (dominantClass === 'clean' && deterministicTriggers.length > 0 && osRiskScore >= 40) {
+  if (hasStealthOverlayKill || hasLiveLoopbackLlmKill) {
+    dominantClass = 'os_overlay_ai';
+  } else if (dominantClass === 'clean' && deterministicTriggers.length > 0 && osRiskScore >= 40) {
     dominantClass = deterministicTriggers[0].classHint || 'environment_tamper';
   }
 
@@ -569,7 +640,14 @@ function fuseNeuralAndDeterministic(vec, neuralResult, deterministicSignals = {}
     deterministicTriggers.some((t) => t.id === 'REMOTE_DESKTOP_PORT_LISTENING');
 
   let recommendedAction = 'ALLOW';
-  if (osRiskScore >= 92 || criticalCount >= 2 || hasAiCombo || hasRemoteCombo) {
+  if (
+    osRiskScore >= 92 ||
+    criticalCount >= 2 ||
+    hasAiCombo ||
+    hasRemoteCombo ||
+    hasStealthOverlayKill ||
+    hasLiveLoopbackLlmKill
+  ) {
     recommendedAction = 'TERMINATE_EXAM';
   } else if (osRiskScore >= 65 || criticalCount >= 1) {
     recommendedAction = 'LOCK_AND_ALERT_PROCTOR';
@@ -765,6 +843,8 @@ export class DesktopLocalDecisionEngine {
   _buildTickInputs({
     processScan = null,
     portScan = null,
+    stealthOverlayScan = null,
+    loopbackLlmProbe = null,
     vmCheck = null,
     displayCount = 1,
     baselineDisplayCount = null,
@@ -804,6 +884,18 @@ export class DesktopLocalDecisionEngine {
       ? portByCat.remote_desktop
       : [];
     const proxyPorts = Array.isArray(portByCat.proxy_mitm) ? portByCat.proxy_mitm : [];
+
+    // Normalize v7 technique-based stealth overlay & active loopback HTTP LLM probes
+    const stealthOverlayFindings = Array.isArray(stealthOverlayScan)
+      ? stealthOverlayScan
+      : Array.isArray(stealthOverlayScan?.findings)
+      ? stealthOverlayScan.findings
+      : [];
+    const loopbackLlmFindings = Array.isArray(loopbackLlmProbe)
+      ? loopbackLlmProbe
+      : Array.isArray(loopbackLlmProbe?.findings)
+      ? loopbackLlmProbe.findings
+      : [];
 
     // Foreground window check
     const fgClassification =
@@ -853,11 +945,31 @@ export class DesktopLocalDecisionEngine {
     const normalizedPageRisk =
       Number(pageRiskHint) > 1 ? clamp01(Number(pageRiskHint) / 100) : clamp01(pageRiskHint);
 
+    const hasCriticalStealthOverlay = stealthOverlayFindings.some(
+      (o) =>
+        o?.severity === 'critical' ||
+        o?.id === 'stealth_wda_exclude_from_capture' ||
+        o?.id === 'stealth_macos_sharing_none_overlay'
+    );
+
+    const aiOverlayFeature = hasCriticalStealthOverlay
+      ? 1.0
+      : stealthOverlayFindings.length > 0
+      ? 0.92
+      : aiOverlayProcs.length > 0
+      ? clamp01(0.88 + 0.12 * Math.min(1, (aiOverlayProcs.length - 1) / 2))
+      : 0;
+
+    const localLlmFeature =
+      loopbackLlmFindings.length > 0
+        ? 1.0
+        : localLlmPorts.length > 0
+        ? clamp01(0.9 + 0.1 * Math.min(1, (localLlmPorts.length - 1) / 2))
+        : 0;
+
     const featureVector = [
-      // 0: aiOverlayProc
-      aiOverlayProcs.length > 0
-        ? clamp01(0.88 + 0.12 * Math.min(1, (aiOverlayProcs.length - 1) / 2))
-        : 0,
+      // 0: aiOverlayProc (named AI overlays + v7 technique-based capture-excluded/stealth overlays)
+      aiOverlayFeature,
       // 1: remoteAccessProc
       remoteAccessProcs.length > 0
         ? clamp01(0.88 + 0.12 * Math.min(1, (remoteAccessProcs.length - 1) / 2))
@@ -872,10 +984,8 @@ export class DesktopLocalDecisionEngine {
         : 0,
       // 4: vmHypervisorFlag
       vmHypervisorFlag,
-      // 5: localLlmPort
-      localLlmPorts.length > 0
-        ? clamp01(0.9 + 0.1 * Math.min(1, (localLlmPorts.length - 1) / 2))
-        : 0,
+      // 5: localLlmPort (listening LLM ports + v7 live loopback HTTP LLM confirmation)
+      localLlmFeature,
       // 6: remoteDesktopPort
       remoteDesktopPorts.length > 0
         ? clamp01(0.9 + 0.1 * Math.min(1, (remoteDesktopPorts.length - 1) / 2))
@@ -894,6 +1004,8 @@ export class DesktopLocalDecisionEngine {
 
     const deterministicSignals = {
       aiOverlayProcesses: aiOverlayProcs,
+      stealthOverlayFindings,
+      loopbackLlmFindings,
       remoteAccessProcesses: remoteAccessProcs,
       virtualCamProcesses: virtualCamProcs,
       messagingProcesses: messagingProcs,
@@ -931,6 +1043,8 @@ export class DesktopLocalDecisionEngine {
 
     const enriched = {
       ...decision,
+      stealthOverlayCount: deterministicSignals.stealthOverlayFindings.length,
+      loopbackLlmCount: deterministicSignals.loopbackLlmFindings.length,
       featureVector: featureVector.map((v) => Number(v.toFixed(4))),
       featureMap,
       counters: this.getTelemetryCounters(now),
@@ -988,6 +1102,8 @@ export class DesktopLocalDecisionEngine {
 
       const enriched = {
         ...decision,
+        stealthOverlayCount: deterministicSignals.stealthOverlayFindings.length,
+        loopbackLlmCount: deterministicSignals.loopbackLlmFindings.length,
         featureVector: featureVector.map((v) => Number(v.toFixed(4))),
         featureMap,
         counters: this.getTelemetryCounters(now),
@@ -1014,6 +1130,40 @@ if (isDirectRun) {
       vmCheck: { isVirtualMachine: false, confidence: 0 },
       displayCount: 1,
       baselineDisplayCount: 1,
+    }),
+    renamed_stealth_overlay_runtimebroker: new DesktopLocalDecisionEngine().evaluateTick({
+      processScan: { byCategory: {} },
+      portScan: { byCategory: {} },
+      stealthOverlayScan: {
+        findings: [
+          {
+            id: 'stealth_wda_exclude_from_capture',
+            severity: 'critical',
+            processName: 'RuntimeBroker.exe',
+            displayAffinity: 0x11,
+          },
+        ],
+      },
+      vmCheck: { isVirtualMachine: false, confidence: 0 },
+      displayCount: 1,
+    }),
+    live_ollama_loopback_http: new DesktopLocalDecisionEngine().evaluateTick({
+      processScan: { byCategory: {} },
+      portScan: { byCategory: {} },
+      loopbackLlmProbe: {
+        findings: [
+          {
+            id: 'loopback_llm:ollama',
+            provider: 'Ollama',
+            url: 'http://127.0.0.1:11434/api/tags',
+            port: 11434,
+            severity: 'critical',
+            models: ['llama3.2:latest'],
+          },
+        ],
+      },
+      vmCheck: { isVirtualMachine: false, confidence: 0 },
+      displayCount: 1,
     }),
     cluely_plus_ollama: new DesktopLocalDecisionEngine().evaluateTick({
       processScan: {

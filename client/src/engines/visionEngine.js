@@ -591,6 +591,259 @@ function isPointInBounds(pt, bounds) {
   );
 }
 
+export const SMOOTHED_POSE_JOINT_INDICES = [
+  POSE_LANDMARK_INDICES.NOSE,
+  POSE_LANDMARK_INDICES.LEFT_SHOULDER,
+  POSE_LANDMARK_INDICES.RIGHT_SHOULDER,
+  POSE_LANDMARK_INDICES.LEFT_ELBOW,
+  POSE_LANDMARK_INDICES.RIGHT_ELBOW,
+  POSE_LANDMARK_INDICES.LEFT_WRIST,
+  POSE_LANDMARK_INDICES.RIGHT_WRIST,
+];
+
+/**
+ * One-Euro Adaptive Low-Pass Filter (Casiez, Roussel & Vogel, CHI 2012).
+ * Suppresses high-frequency webcam/landmark jitter when stationary while adapting its
+ * cutoff frequency linearly with signal velocity so fast intentional head/arm movements
+ * are tracked with near-zero lag:
+ *   tau = 1 / (2 * PI * fc)
+ *   alpha(dt, fc) = 1 / (1 + tau / dt)
+ *   fc = minCutoff + beta * |dx_hat|
+ */
+export class OneEuroFilter {
+  constructor(optionsOrMinCutoff = {}, betaArg, dCutoffArg, freqArg) {
+    const opts =
+      optionsOrMinCutoff && typeof optionsOrMinCutoff === 'object'
+        ? optionsOrMinCutoff
+        : {
+            minCutoff: optionsOrMinCutoff,
+            beta: betaArg,
+            dCutoff: dCutoffArg,
+            freq: freqArg,
+          };
+
+    const parsedMinCutoff = Number(opts.minCutoff);
+    const parsedBeta = Number(opts.beta);
+    const parsedDCutoff = Number(opts.dCutoff);
+    const parsedFreq = Number(opts.freq);
+
+    this.minCutoff =
+      Number.isFinite(parsedMinCutoff) && parsedMinCutoff > 0 ? parsedMinCutoff : 1.0;
+    this.beta = Number.isFinite(parsedBeta) && parsedBeta >= 0 ? parsedBeta : 0.007;
+    this.dCutoff = Number.isFinite(parsedDCutoff) && parsedDCutoff > 0 ? parsedDCutoff : 1.0;
+    this.defaultFreq = Number.isFinite(parsedFreq) && parsedFreq > 0 ? parsedFreq : 30;
+
+    this.reset();
+  }
+
+  static computeAlpha(dt, cutoff) {
+    const safeDt = Math.max(1e-6, dt);
+    const safeCutoff = Math.max(1e-6, cutoff);
+    const tau = 1.0 / (2.0 * Math.PI * safeCutoff);
+    return 1.0 / (1.0 + tau / safeDt);
+  }
+
+  reset() {
+    this._initialized = false;
+    this._xHat = null;
+    this._dxHat = 0;
+    this._lastTimestamp = null;
+    this._lastCutoff = this.minCutoff;
+  }
+
+  get lastValue() {
+    return this._xHat;
+  }
+
+  get lastCutoff() {
+    return this._lastCutoff;
+  }
+
+  filter(value, timestampSec = undefined) {
+    const x = Number(value);
+    if (!Number.isFinite(x)) {
+      return this._xHat ?? 0;
+    }
+
+    const hasTs =
+      timestampSec !== undefined &&
+      timestampSec !== null &&
+      Number.isFinite(Number(timestampSec));
+    const ts = hasTs ? Number(timestampSec) : null;
+
+    if (!this._initialized) {
+      this._initialized = true;
+      this._xHat = x;
+      this._dxHat = 0;
+      this._lastTimestamp = ts;
+      this._lastCutoff = this.minCutoff;
+      return x;
+    }
+
+    let dt;
+    if (ts !== null && this._lastTimestamp !== null) {
+      dt = ts - this._lastTimestamp;
+      if (dt <= 0) {
+        return this._xHat;
+      }
+      this._lastTimestamp = ts;
+    } else {
+      dt = 1.0 / this.defaultFreq;
+      if (ts !== null) {
+        this._lastTimestamp = ts;
+      }
+    }
+
+    // Estimate smoothed derivative dx_hat using previous filtered estimate (CHI 2012 Algorithm 1)
+    const dx = (x - this._xHat) / dt;
+    const alphaD = OneEuroFilter.computeAlpha(dt, this.dCutoff);
+    this._dxHat = alphaD * dx + (1.0 - alphaD) * this._dxHat;
+
+    // Adaptive cutoff frequency: fc = minCutoff + beta * |dx_hat|
+    const fc = this.minCutoff + this.beta * Math.abs(this._dxHat);
+    this._lastCutoff = fc;
+
+    // Velocity-adapted exponential smoothing
+    const alpha = OneEuroFilter.computeAlpha(dt, fc);
+    this._xHat = alpha * x + (1.0 - alpha) * this._xHat;
+    return this._xHat;
+  }
+}
+
+/**
+ * Kinematic One-Euro Smoother for Head Pose (yaw/pitch/roll), Gaze (x/y),
+ * and key 33-point Upper-Body Pose Joints (0, 11, 12, 13, 14, 15, 16 x & y).
+ * Eliminates high-frequency landmark/head-angle jitter without lagging fast intentional
+ * movements (Haider et al. 2025; Fora Soft 2026).
+ */
+export class PoseAndHeadSmoother {
+  constructor(options = {}) {
+    const headOpts = {
+      minCutoff: 0.8,
+      beta: 0.04,
+      dCutoff: 1.0,
+      freq: 15,
+      ...(options.head || {}),
+    };
+    const gazeOpts = {
+      minCutoff: 0.9,
+      beta: 2.0,
+      dCutoff: 1.0,
+      freq: 15,
+      ...(options.gaze || {}),
+    };
+    const poseOpts = {
+      minCutoff: 0.8,
+      beta: 4.0,
+      dCutoff: 1.0,
+      freq: 10,
+      ...(options.pose || {}),
+    };
+
+    this.jointIndices = Array.isArray(options.jointIndices)
+      ? [...options.jointIndices]
+      : [...SMOOTHED_POSE_JOINT_INDICES];
+
+    this.headYaw = new OneEuroFilter(headOpts);
+    this.headPitch = new OneEuroFilter(headOpts);
+    this.headRoll = new OneEuroFilter(headOpts);
+    this.gazeX = new OneEuroFilter(gazeOpts);
+    this.gazeY = new OneEuroFilter(gazeOpts);
+
+    this.poseJoints = {};
+    for (const idx of this.jointIndices) {
+      this.poseJoints[idx] = {
+        x: new OneEuroFilter(poseOpts),
+        y: new OneEuroFilter(poseOpts),
+      };
+    }
+  }
+
+  smoothHeadPose(headPose, timestampSec = undefined) {
+    if (!headPose || typeof headPose !== 'object') {
+      return { yaw: 0, pitch: 0, roll: 0 };
+    }
+    const yaw = clamp(this.headYaw.filter(headPose.yaw ?? 0, timestampSec), -90, 90);
+    const pitch = clamp(this.headPitch.filter(headPose.pitch ?? 0, timestampSec), -90, 90);
+    const roll = clamp(this.headRoll.filter(headPose.roll ?? 0, timestampSec), -90, 90);
+    return {
+      yaw: Number(yaw.toFixed(2)),
+      pitch: Number(pitch.toFixed(2)),
+      roll: Number(roll.toFixed(2)),
+    };
+  }
+
+  smoothGaze(gaze, timestampSec = undefined) {
+    if (!gaze || typeof gaze !== 'object') {
+      return { x: 0, y: 0 };
+    }
+    const x = clamp(this.gazeX.filter(gaze.x ?? 0, timestampSec), -1, 1);
+    const y = clamp(this.gazeY.filter(gaze.y ?? 0, timestampSec), -1, 1);
+    return {
+      ...gaze,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+    };
+  }
+
+  smoothPoseLandmarks(landmarks, timestampSec = undefined) {
+    if (!Array.isArray(landmarks)) {
+      return null;
+    }
+    const smoothed = landmarks.map((pt) => (pt && typeof pt === 'object' ? { ...pt } : pt));
+    for (const idx of this.jointIndices) {
+      const jointFilters = this.poseJoints[idx];
+      if (!jointFilters || idx < 0 || idx >= smoothed.length) continue;
+      const pt = smoothed[idx];
+      if (!isPointFinite(pt)) {
+        jointFilters.x.reset();
+        jointFilters.y.reset();
+        continue;
+      }
+      smoothed[idx] = {
+        ...pt,
+        x: jointFilters.x.filter(pt.x, timestampSec),
+        y: jointFilters.y.filter(pt.y, timestampSec),
+      };
+    }
+    return smoothed;
+  }
+
+  smoothFrame(
+    { headPose = null, gaze = null, poseLandmarks = null } = {},
+    timestampSec = undefined
+  ) {
+    return {
+      headPose: headPose ? this.smoothHeadPose(headPose, timestampSec) : null,
+      gaze: gaze ? this.smoothGaze(gaze, timestampSec) : null,
+      poseLandmarks: poseLandmarks ? this.smoothPoseLandmarks(poseLandmarks, timestampSec) : null,
+    };
+  }
+
+  resetHeadAndGaze() {
+    this.headYaw.reset();
+    this.headPitch.reset();
+    this.headRoll.reset();
+    this.gazeX.reset();
+    this.gazeY.reset();
+  }
+
+  resetPose() {
+    for (const idx of this.jointIndices) {
+      const jointFilters = this.poseJoints[idx];
+      if (jointFilters) {
+        jointFilters.x.reset();
+        jointFilters.y.reset();
+      }
+    }
+  }
+
+  reset() {
+    this.resetHeadAndGaze();
+    this.resetPose();
+  }
+}
+
 /**
  * Pure, Node-testable Upper-Body & Arms Out-of-Sight Coaching/Warning State Machine (v6.0).
  * Tracks explicit upper-body zones from MediaPipe 33-point Pose landmarks (`0` nose, `11/12`
@@ -1238,10 +1491,14 @@ export class VisionProctoringEngine {
       objectDetector: null,
     };
 
-    // Adaptive thermal/latency governor, gaze calibration (v3.0), & upper-body visibility tracker (v6.0)
+    // Adaptive thermal/latency governor, gaze calibration (v3.0), upper-body visibility tracker (v6.0),
+    // and One-Euro adaptive kinematic smoother (Haider et al. 2025; Fora Soft 2026)
     this.governor = new PerformanceGovernor(options.governor || {});
     this.gazeBaseline = null;
     this.bodyTracker = new BodyPartVisibilityTracker(options.bodyTracker || {});
+    this.kinematicSmoother = new PoseAndHeadSmoother(
+      options.kinematicSmoother || options.smoother || {}
+    );
 
     // State & staggered multi-rate caches
     this.baselineDescriptor = null;
@@ -1616,6 +1873,7 @@ export class VisionProctoringEngine {
       staticBackgroundCount: this.staticHoiFilter.getCalibratedObjects().length,
       gazeCalibrated: Boolean(this.gazeBaseline?.calibrated),
       gazeBaseline: this.gazeBaseline ? { ...this.gazeBaseline } : null,
+      kinematicSmoothing: true,
       performance: this.governor.getProfile(),
       warnings: [...this.initWarnings],
     };
@@ -2092,6 +2350,7 @@ export class VisionProctoringEngine {
     const rawTs = Math.floor(tsOverride ?? nowMs());
     const frameTs = rawTs <= this._lastFrameTimestamp ? this._lastFrameTimestamp + 1 : rawTs;
     this._lastFrameTimestamp = frameTs;
+    const frameTsSec = frameTs / 1000;
 
     // Fast luminance & motion telemetry (< 1ms at 96×72)
     const pixelStats = this._analyzeCanvasStats(videoEl);
@@ -2121,7 +2380,7 @@ export class VisionProctoringEngine {
 
     // Pure offline canvas fallback when no MediaPipe or ONNX vision models are loaded
     if (!anyNeuralModelReady) {
-      return this._buildCanvasFallbackResult(pixelStats, t0, lighting);
+      return this._buildCanvasFallbackResult(pixelStats, t0, lighting, frameTsSec);
     }
 
     // Query adaptive thermal/latency governor for dynamic cadence strides
@@ -2157,6 +2416,7 @@ export class VisionProctoringEngine {
           primaryFaceLandmarks = faces[0];
           const matrix = faceRes.facialTransformationMatrixes?.[0];
           rawHeadPose = extractHeadPose(matrix, primaryFaceLandmarks);
+          const smoothedHeadPose = this.kinematicSmoother.smoothHeadPose(rawHeadPose, frameTsSec);
 
           // Blendshapes for accurate gaze & jaw/lip articulation
           const blendCats = faceRes.faceBlendshapes?.[0]?.categories || [];
@@ -2166,7 +2426,10 @@ export class VisionProctoringEngine {
           }
 
           rawGaze = this._computeRawGaze(bs, primaryFaceLandmarks, rawHeadPose);
-          const calibrated = this._applyGazeCalibration(rawHeadPose, rawGaze, { facePresent: true });
+          const smoothedGaze = this.kinematicSmoother.smoothGaze(rawGaze, frameTsSec);
+          const calibrated = this._applyGazeCalibration(smoothedHeadPose, smoothedGaze, {
+            facePresent: true,
+          });
           headPose = calibrated.headPose;
           headPoseExtreme = calibrated.headPoseExtreme;
           gaze = calibrated.gaze;
@@ -2187,6 +2450,8 @@ export class VisionProctoringEngine {
           if (this.baselineDescriptor && faceDescriptor) {
             geometricDrift = computeDescriptorDrift(this.baselineDescriptor, faceDescriptor);
           }
+        } else {
+          this.kinematicSmoother.resetHeadAndGaze();
         }
       } catch (err) {
         this.initWarnings.push(`Face tick warning: ${err?.message || err}`);
@@ -2220,7 +2485,16 @@ export class VisionProctoringEngine {
     const now = Date.now();
     const poseStride = perfProfile.poseStride || handStride || 2;
     if (this.poseLandmarker && (this._frameCounter === 1 || this._frameCounter % poseStride === 0)) {
-      this._cachedPoseLandmarks = this._detectPose(videoEl, frameTs);
+      const rawPoseLandmarks = this._detectPose(videoEl, frameTs);
+      if (rawPoseLandmarks) {
+        this._cachedPoseLandmarks = this.kinematicSmoother.smoothPoseLandmarks(
+          rawPoseLandmarks,
+          frameTsSec
+        );
+      } else {
+        this._cachedPoseLandmarks = null;
+        this.kinematicSmoother.resetPose();
+      }
     }
     let pose;
     if (this.poseLandmarker) {
@@ -2323,6 +2597,7 @@ export class VisionProctoringEngine {
       gaze,
       rawGaze,
       gazeCalibrated: Boolean(this.gazeBaseline?.calibrated),
+      smoothingApplied: true,
       mouthOpenRatio,
       lipsMoving,
       faceDescriptor,
@@ -2582,6 +2857,15 @@ export class VisionProctoringEngine {
   }
 
   _analyzeCanvasStats(videoEl) {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return {
+        brightness: 128,
+        motionScore: 0,
+        skinRatio: 0.1,
+        skinCenterX: 0.5,
+        skinCenterY: 0.5,
+      };
+    }
     const w = 96;
     const h = 72;
     if (!this._sampleCanvas) {
@@ -2640,7 +2924,7 @@ export class VisionProctoringEngine {
     };
   }
 
-  _buildCanvasFallbackResult(stats, t0, lighting = null) {
+  _buildCanvasFallbackResult(stats, t0, lighting = null, frameTsSec = null) {
     const facePresent = stats.brightness > 14 && stats.skinRatio > 0.032;
     const dx = stats.skinCenterX - 0.5;
     const dy = stats.skinCenterY - 0.48;
@@ -2654,7 +2938,16 @@ export class VisionProctoringEngine {
       x: Number(clamp(dx * 2, -1, 1).toFixed(3)),
       y: Number(clamp(dy * 2, -1, 1).toFixed(3)),
     };
-    const calibrated = this._applyGazeCalibration(rawHeadPose, rawGaze, { facePresent });
+    const smoothedHeadPose = facePresent
+      ? this.kinematicSmoother.smoothHeadPose(rawHeadPose, frameTsSec ?? undefined)
+      : rawHeadPose;
+    const smoothedGaze = facePresent
+      ? this.kinematicSmoother.smoothGaze(rawGaze, frameTsSec ?? undefined)
+      : rawGaze;
+    if (!facePresent) {
+      this.kinematicSmoother.resetHeadAndGaze();
+    }
+    const calibrated = this._applyGazeCalibration(smoothedHeadPose, smoothedGaze, { facePresent });
 
     const safeLighting = lighting || {
       meanLuma: stats.brightness,
@@ -2686,6 +2979,7 @@ export class VisionProctoringEngine {
       gaze: calibrated.gaze,
       rawGaze,
       gazeCalibrated: Boolean(this.gazeBaseline?.calibrated),
+      smoothingApplied: true,
       mouthOpenRatio: 0,
       lipsMoving: stats.motionScore > 0.18,
       faceDescriptor: null,
@@ -2739,6 +3033,7 @@ export class VisionProctoringEngine {
       gaze: { x: 0, y: 0, lookingAway: false, direction: 'unknown' },
       rawGaze: { x: 0, y: 0 },
       gazeCalibrated: Boolean(this.gazeBaseline?.calibrated),
+      smoothingApplied: false,
       mouthOpenRatio: 0,
       lipsMoving: false,
       faceDescriptor: null,
@@ -3431,6 +3726,7 @@ export class VisionProctoringEngine {
     this.objectDetector = null;
     this._cachedPoseLandmarks = null;
     this.bodyTracker.reset();
+    this.kinematicSmoother.reset();
     this.yoloDetector.dispose();
     this.yoloxDetector.dispose();
     this.faceXVerifier.dispose();

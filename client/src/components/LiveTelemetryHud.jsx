@@ -35,6 +35,11 @@ import {
   ArrowRightLeft,
   Hand,
   Video,
+  Download,
+  Scale,
+  Activity,
+  Terminal,
+  CheckCircle2,
 } from 'lucide-react';
 import { RISK_CLASS_LABELS } from '@shared/constants.js';
 import TcnAttentionSparkline from './TcnAttentionSparkline.jsx';
@@ -96,6 +101,9 @@ export default function LiveTelemetryHud({
   recorderStatus = null,
   recordingMode = 'flagged_clips_only',
   onToggleRecordingMode,
+  onSaveEncryptedBackup,
+  backupSaving = false,
+  backupConfirmMsg = '',
 }) {
   const [redTeamOpen, setRedTeamOpen] = useState(false);
   const [lastTriggerMsg, setLastTriggerMsg] = useState('');
@@ -235,6 +243,19 @@ export default function LiveTelemetryHud({
     ? `Clip Buffer · ${uploadedClipsCount} clip${uploadedClipsCount === 1 ? '' : 's'}`
     : 'Clip Buffer';
 
+  // v7.0 Neuro-Symbolic TCN (30x32), One-Euro Filter & GDPR Art. 22 Symbolic Rule Trace
+  const isV7NeuroSym =
+    onnxResult?.modelArch === 'neuro-symbolic-tcn-30x32' ||
+    Boolean(onnxResult?.neuroSymbolicFusion);
+  const gdprTrace = onnxResult?.gdprArt22Trace || null;
+  const triggeredSymbolicRules = Array.isArray(gdprTrace?.triggeredSymbolicRules)
+    ? gdprTrace.triggeredSymbolicRules
+    : Array.isArray(onnxResult?.symbolicRules)
+    ? onnxResult.symbolicRules
+    : [];
+  const fusionAlpha = Number(onnxResult?.neuroSymbolicFusion?.alpha ?? 0);
+  const oneEuroSmoothed = Boolean(visionStats?.smoothingApplied);
+
   const modelBadges = [
     {
       id: 'pose33',
@@ -276,9 +297,16 @@ export default function LiveTelemetryHud({
     },
     {
       id: 'tcn',
-      label: 'TCN-30×24',
-      active: onnxResult?.modelArch === 'tcn-attention-30x24' || Boolean(onnxResult?.attentionWeights),
-      detail: `${onnxRuntimeLabel} · ${latencyMs}`,
+      label: onnxResult?.modelArch === 'tcn-attention-30x24' ? 'TCN-30×24' : 'Neuro-Sym 30×32',
+      active:
+        isV7NeuroSym ||
+        onnxResult?.modelArch === 'tcn-attention-30x24' ||
+        Boolean(onnxResult?.attentionWeights),
+      detail: `${onnxRuntimeLabel} · ${latencyMs}${
+        fusionAlpha > 0
+          ? ` · Symbolic α=${Math.round(fusionAlpha * 100)}%`
+          : ' · Özseven (2026) Guardrails Armed'
+      }`,
     },
   ];
 
@@ -554,6 +582,14 @@ export default function LiveTelemetryHud({
               {m.label}
             </span>
           ))}
+          {oneEuroSmoothed && (
+            <span
+              className="v3-pill v3-pill--clear mono"
+              title="One-Euro adaptive low-pass filter active on gaze and head-pose kinematics (reduces webcam jitter)"
+            >
+              <Activity size={11} /> One-Euro Smoothed
+            </span>
+          )}
           {suppressedStaticCount > 0 && (
             <span
               className="model-chip mono"
@@ -736,7 +772,15 @@ export default function LiveTelemetryHud({
             <span>{recorderPillLabel}</span>
           </button>
 
-          {/* ExamSoft-Parity Offline Resilience Pill */}
+          {/* v7.0 EU AI Act Art. 5(1)(f) Compliance Badge (Zero Emotion Inference) */}
+          <span
+            className="v3-pill v3-pill--clear mono"
+            title="EU AI Act Article 5(1)(f) Compliant — Emotion & Stress Inference Permanently Disabled"
+          >
+            <ShieldCheck size={11} /> EU AI Act Art.5 ✓
+          </span>
+
+          {/* ExamSoft-Parity Offline Resilience Pill + AES-256-GCM Encrypted Recovery Backup */}
           <span
             className={`badge mono ${isOfflineOrBuffered ? 'badge--elevated' : 'badge--clear'}`}
             role="status"
@@ -749,8 +793,80 @@ export default function LiveTelemetryHud({
               ? `Syncing (${offlineStatus.pendingCount} queued)`
               : 'Online · Synced'}
           </span>
+
+          {onSaveEncryptedBackup && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--xs mono"
+              onClick={onSaveEncryptedBackup}
+              disabled={backupSaving}
+              title="Export AES-256-GCM encrypted offline recovery file (.veritas.json) for zero-loss Wi-Fi outage backup"
+            >
+              <Download size={11} />
+              <span>{backupSaving ? 'Encrypting...' : 'Save Encrypted Backup'}</span>
+            </button>
+          )}
+
+          {backupConfirmMsg && (
+            <span className="badge badge--clear mono" role="status" aria-live="polite">
+              <CheckCircle2 size={11} /> {backupConfirmMsg}
+            </span>
+          )}
         </div>
       </div>
+
+      {/* v7.0 Live GDPR Art. 22 Symbolic Rule Trace Callout */}
+      {triggeredSymbolicRules.length > 0 && (
+        <div
+          className="gdpr-trace-callout"
+          role="status"
+          aria-live="polite"
+          aria-label="GDPR Article 22 Symbolic Rule Trace"
+        >
+          <div className="row-between" style={{ gap: '8px' }}>
+            <div className="row-wrap" style={{ gap: '6px' }}>
+              <Scale size={14} color="var(--accent-navy)" />
+              <strong className="text-xs" style={{ color: 'var(--ink-primary)' }}>
+                GDPR Art. 22 Symbolic Rule Trace
+              </strong>
+              <span className="badge badge--navy mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                Neuro-Sym 30×32
+                {fusionAlpha > 0
+                  ? ` · Neural ${Math.round((1 - fusionAlpha) * 100)}% / Sym ${Math.round(fusionAlpha * 100)}%`
+                  : ''}
+              </span>
+              <span className="badge badge--clear mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                No Emotion AI (Art. 5)
+              </span>
+              {gdprTrace?.humanReviewRequired && (
+                <span className="badge badge--gold mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                  Human Review Required
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="gdpr-rule-list">
+            {triggeredSymbolicRules.map((rule) => (
+              <div key={rule.id} className="gdpr-rule-chip">
+                <span className="mono gdpr-rule-id">{rule.id}</span>
+                <span className="mono gdpr-rule-conf">
+                  {Math.round(Number(rule.confidence ?? 0) * 100)}%
+                </span>
+                {Array.isArray(rule.literals) && rule.literals.length > 0 && (
+                  <span className="mono gdpr-rule-literals">
+                    {rule.literals.join(' AND ')}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+          {gdprTrace?.humanReadableRationale && (
+            <p className="text-xs text-muted" style={{ marginTop: '4px', lineHeight: 1.45 }}>
+              {gdprTrace.humanReadableRationale}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Expandable IT / Faculty Red-Team Evaluation Simulator */}
       {redTeamOpen && (
@@ -758,10 +874,10 @@ export default function LiveTelemetryHud({
           <div className="row-between">
             <div>
               <strong className="text-xs" style={{ color: 'var(--ink-primary)', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                IT &amp; Faculty Red-Team Evaluation Simulator (v2.0 Multimodal Verification)
+                IT &amp; Faculty Red-Team Evaluation Simulator (v7.0 Neuro-Symbolic Verification)
               </strong>
               <p className="text-xs text-muted">
-                Inject realistic multimodal signals into the live 30×24 TCN-Attention ONNX model, WebSocket proctor stream, Offline Sync Queue, and Dual-Layer Forensic Watermark without physical props.
+                Inject realistic multimodal signals into the live 30×32 Neuro-Symbolic TCN-Attention ONNX model, WebSocket proctor stream, Offline Sync Queue, and Dual-Layer Forensic Watermark without physical props.
               </p>
             </div>
             {yoloStatus && <span className="badge badge--navy mono">{yoloStatus}</span>}
@@ -860,6 +976,19 @@ export default function LiveTelemetryHud({
               }
             >
               <Hand size={13} /> Simulate Arm Out-of-Sight + Evidence Snapshot &amp; Clip
+            </button>
+
+            <button
+              type="button"
+              className="btn btn--danger-outline btn--sm"
+              onClick={() =>
+                fireSim(
+                  'os_llm_overlay',
+                  'Renamed Stealth Overlay (WDA_EXCLUDEFROMCAPTURE) + Ollama :11434'
+                )
+              }
+            >
+              <Terminal size={13} /> Simulate Renamed Stealth Overlay + Ollama :11434
             </button>
 
             <button

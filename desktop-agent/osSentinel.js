@@ -1,7 +1,7 @@
 /**
- * VeritasProctor Sentinel Desktop — Native OS Process, Port, Focus, Hardware & Attestation Engine
- * ================================================================================================
- * Version: 6.0.0
+ * VeritasProctor Sentinel Desktop — Native OS Process, Port, Focus, Hardware, Anti-Overlay & Attestation Engine
+ * ==============================================================================================================
+ * Version: 7.0.0
  * Pure Node.js 22 ES module (zero third-party dependencies) directly runnable
  * and unit-testable on Linux, macOS, and Windows.
  *
@@ -16,6 +16,16 @@
  * - Local AI Server & Remote-Desktop Port Scanner (`SUSPICIOUS_PORTS`,
  *   `classifyListeningPorts`, `scanLocalNetworkPorts`) detecting Ollama, LM Studio,
  *   vLLM, LocalAI, Open WebUI, llama.cpp, VNC, RDP, AnyDesk, and MITM/SOCKS proxies.
+ * - Active Loopback HTTP Local-LLM Prober (`LOOPBACK_LLM_ENDPOINTS`,
+ *   `classifyLoopbackLlmResponse`, `probeLocalLlmHttpEndpoints`) confirming live
+ *   Ollama `/api/tags` and OpenAI-compatible `/v1/models` endpoints even when
+ *   binaries are renamed (Node 22 built-in `fetch` + `AbortSignal.timeout`).
+ * - Technique-Based Capture-Excluded & Stealth Overlay Window Detector
+ *   (`classifyStealthOverlayWindows`, `scanStealthOverlayWindows`) catching
+ *   renamed Cluely / Interview Coder / Glance AI overlays via Windows
+ *   `WDA_EXCLUDEFROMCAPTURE` (`0x11`), macOS `kCGWindowSharingState === 0` /
+ *   elevated `windowLayer >= 25`, and click-through `WS_EX_TOPMOST + WS_EX_LAYERED +
+ *   WS_EX_NOACTIVATE` flags while ignoring VeritasProctor's own kiosk window.
  * - Active Foreground Window & Overlay Focus-Steal Auditor
  *   (`classifyForegroundWindow`, `getActiveForegroundWindow`).
  * - USB / Display / Hardware Hot-Plug Delta Detector (`detectHardwareDelta`)
@@ -25,7 +35,7 @@
  * - Hypervisor & VM environment detector (`detectVmEnvironment`).
  * - Verifiable HMAC-SHA256 desktop attestation envelope generator & verifier
  *   (`createDesktopAttestation`, `verifyDesktopAttestation`) with backward-compatible
- *   v6 OS risk & telemetry fields.
+ *   v6/v7 OS risk, stealth overlay & telemetry fields.
  */
 
 import { execFile } from 'node:child_process';
@@ -37,7 +47,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const AGENT_VERSION = '6.0.0';
+export const AGENT_VERSION = '7.0.0';
 
 const DEFAULT_ATTESTATION_SECRET =
   process.env.VERITAS_DESKTOP_ATTESTATION_SECRET ||
@@ -1227,6 +1237,1059 @@ export function detectHardwareDelta(prevList = [], currList = []) {
 }
 
 // ============================================================================
+// 1d. Active Loopback HTTP Local-LLM Prober (v7.0 — Renamed-Binary Resilient)
+// ============================================================================
+
+/**
+ * Well-known loopback HTTP inference endpoints probed directly on `127.0.0.1`
+ * to confirm live air-gapped local LLM servers even when processes are renamed
+ * or hidden behind local reverse proxies.
+ */
+export const LOOPBACK_LLM_ENDPOINTS = Object.freeze([
+  Object.freeze({
+    id: 'ollama',
+    provider: 'Ollama',
+    label: 'Ollama Local LLM HTTP API',
+    port: 11434,
+    url: 'http://127.0.0.1:11434/api/tags',
+    apiStyle: 'ollama',
+    severity: 'critical',
+  }),
+  Object.freeze({
+    id: 'lm-studio',
+    provider: 'LM Studio',
+    label: 'LM Studio Local LLM API',
+    port: 1234,
+    url: 'http://127.0.0.1:1234/v1/models',
+    apiStyle: 'openai',
+    severity: 'critical',
+  }),
+  Object.freeze({
+    id: 'llamacpp-vllm',
+    provider: 'llama.cpp / vLLM',
+    label: 'llama.cpp / vLLM OpenAI-Compatible API',
+    port: 8080,
+    url: 'http://127.0.0.1:8080/v1/models',
+    apiStyle: 'openai',
+    severity: 'critical',
+  }),
+  Object.freeze({
+    id: 'jan-ai',
+    provider: 'Jan AI',
+    label: 'Jan AI Local LLM API',
+    port: 1337,
+    url: 'http://127.0.0.1:1337/v1/models',
+    apiStyle: 'openai',
+    severity: 'critical',
+  }),
+  Object.freeze({
+    id: 'localai-textgen',
+    provider: 'LocalAI / TextGen WebUI',
+    label: 'LocalAI / TextGen OpenAI-Compatible API',
+    port: 5000,
+    url: 'http://127.0.0.1:5000/v1/models',
+    apiStyle: 'openai',
+    severity: 'critical',
+  }),
+]);
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function normalizeLoopbackEndpoint(endpoint) {
+  if (typeof endpoint === 'string') {
+    const url = endpoint.trim();
+    let parsedPort = null;
+    let pathname = '';
+    try {
+      const u = new URL(url);
+      pathname = u.pathname || '';
+      parsedPort = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    } catch {
+      // Leave null if invalid URL string
+    }
+    const preset =
+      LOOPBACK_LLM_ENDPOINTS.find((ep) => ep.url === url) ||
+      (parsedPort ? LOOPBACK_LLM_ENDPOINTS.find((ep) => ep.port === parsedPort) : null);
+    if (preset) {
+      return { ...preset, url, port: parsedPort ?? preset.port, pathname };
+    }
+    const isOllamaPath = /\/api\/tags\/?$/i.test(pathname);
+    return {
+      id: isOllamaPath ? 'ollama-custom' : 'local-llm-http',
+      provider: isOllamaPath ? 'Ollama (Custom Endpoint)' : 'Local LLM Server',
+      label: isOllamaPath ? 'Ollama Local LLM HTTP API' : 'OpenAI-Compatible Local LLM API',
+      port: parsedPort,
+      url,
+      pathname,
+      apiStyle: isOllamaPath ? 'ollama' : 'openai',
+      severity: 'critical',
+    };
+  }
+
+  if (endpoint && typeof endpoint === 'object') {
+    const url = String(endpoint.url || '').trim();
+    let parsedPort = Number.isInteger(Number(endpoint.port)) && Number(endpoint.port) > 0
+      ? Number(endpoint.port)
+      : null;
+    let pathname = '';
+    if (url) {
+      try {
+        const u = new URL(url);
+        pathname = u.pathname || '';
+        if (!parsedPort) {
+          parsedPort = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+        }
+      } catch {
+        // Ignore invalid URL
+      }
+    }
+    const preset =
+      LOOPBACK_LLM_ENDPOINTS.find((ep) => ep.url === url || (ep.id && ep.id === endpoint.id)) ||
+      (parsedPort ? LOOPBACK_LLM_ENDPOINTS.find((ep) => ep.port === parsedPort) : null);
+
+    return {
+      id: endpoint.id || preset?.id || 'local-llm-http',
+      provider: endpoint.provider || preset?.provider || 'Local LLM Server',
+      label: endpoint.label || preset?.label || 'Local LLM Loopback HTTP API',
+      port: parsedPort ?? preset?.port ?? null,
+      url: url || preset?.url || '',
+      pathname,
+      apiStyle:
+        endpoint.apiStyle ||
+        preset?.apiStyle ||
+        (/\/api\/tags\/?$/i.test(pathname) ? 'ollama' : 'openai'),
+      severity: endpoint.severity || preset?.severity || 'critical',
+    };
+  }
+
+  return {
+    id: 'local-llm-http',
+    provider: 'Local LLM Server',
+    label: 'Local LLM Loopback HTTP API',
+    port: null,
+    url: '',
+    pathname: '',
+    apiStyle: 'openai',
+    severity: 'critical',
+  };
+}
+
+/**
+ * Pure deterministic classifier for local loopback HTTP responses from Ollama
+ * (`/api/tags` returning `models[]`) and OpenAI-compatible inference servers
+ * (`/v1/models` returning `data[].id`) — catches local LLMs even when the
+ * underlying executable has been renamed or moved to a custom port.
+ */
+export function classifyLoopbackLlmResponse(endpoint, statusCode, bodyText) {
+  const meta = normalizeLoopbackEndpoint(endpoint);
+  const code = Number(statusCode);
+  const baseMiss = (reason) => ({
+    detected: false,
+    matched: false,
+    id: null,
+    endpointId: meta.id,
+    provider: meta.provider,
+    label: meta.label,
+    url: meta.url,
+    port: meta.port,
+    statusCode: Number.isFinite(code) ? code : null,
+    apiFormat: null,
+    category: null,
+    technique: 'loopback_llm_http_probe',
+    severity: 'none',
+    models: [],
+    modelCount: 0,
+    reason,
+  });
+
+  if (!Number.isFinite(code) || code < 200 || code >= 300) {
+    return baseMiss('non_2xx_status');
+  }
+
+  let parsed = null;
+  if (bodyText && typeof bodyText === 'object' && !Buffer.isBuffer(bodyText)) {
+    parsed = bodyText;
+  } else {
+    const raw = Buffer.isBuffer(bodyText)
+      ? bodyText.toString('utf8').trim()
+      : typeof bodyText === 'string'
+      ? bodyText.trim()
+      : '';
+    if (!raw) {
+      return baseMiss('empty_body');
+    }
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return baseMiss('invalid_json');
+    }
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return baseMiss('non_object_json');
+  }
+
+  const isOllamaPath = /\/api\/tags\/?$/i.test(meta.pathname || meta.url);
+  const isOpenAiModelsPath = /\/v1\/models\/?$/i.test(meta.pathname || meta.url);
+
+  // 1. Ollama `/api/tags` schema: `{ models: [ { name, model, digest, size, details } ] }`
+  if (Array.isArray(parsed.models)) {
+    const modelNames = [];
+    let hasOllamaModelObject = false;
+
+    for (const item of parsed.models) {
+      if (item && typeof item === 'object') {
+        const name =
+          typeof item.name === 'string' && item.name.trim()
+            ? item.name.trim()
+            : typeof item.model === 'string' && item.model.trim()
+            ? item.model.trim()
+            : null;
+        if (name) {
+          modelNames.push(name);
+          if (
+            isOllamaPath ||
+            meta.apiStyle === 'ollama' ||
+            item.digest !== undefined ||
+            item.modified_at !== undefined ||
+            item.size !== undefined ||
+            item.details !== undefined ||
+            typeof item.model === 'string'
+          ) {
+            hasOllamaModelObject = true;
+          }
+        }
+      } else if (typeof item === 'string' && item.trim() && isOllamaPath) {
+        modelNames.push(item.trim());
+        hasOllamaModelObject = true;
+      }
+    }
+
+    const keys = Object.keys(parsed);
+    const isEmptyOllamaTagList =
+      parsed.models.length === 0 &&
+      isOllamaPath &&
+      keys.every((k) => k === 'models');
+
+    if (hasOllamaModelObject || isEmptyOllamaTagList) {
+      const provider =
+        meta.id === 'local-llm-http' ? 'Ollama' : meta.provider;
+      return {
+        detected: true,
+        matched: true,
+        id: `loopback_llm:${meta.id}`,
+        endpointId: meta.id,
+        provider,
+        label: meta.label,
+        url: meta.url,
+        port: meta.port,
+        statusCode: code,
+        apiFormat: 'ollama',
+        category: 'local_llm',
+        technique: 'loopback_llm_http_probe',
+        severity: 'critical',
+        models: modelNames,
+        modelCount: modelNames.length,
+        reason:
+          modelNames.length > 0
+            ? `ollama_api_tags_models_detected:${modelNames.length}`
+            : 'ollama_api_tags_active',
+      };
+    }
+  }
+
+  // 2. OpenAI-compatible `/v1/models` schema: `{ object: "list", data: [ { id: "...", object: "model" } ] }`
+  if (Array.isArray(parsed.data)) {
+    const modelIds = [];
+    let hasModelObjectField = false;
+    let hasOwnedByOrMeta = false;
+
+    for (const item of parsed.data) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
+        modelIds.push(item.id.trim());
+        if (item.object === 'model') hasModelObjectField = true;
+        if (
+          typeof item.owned_by === 'string' ||
+          typeof item.created === 'number' ||
+          item.meta !== undefined ||
+          item.root !== undefined ||
+          item.permission !== undefined
+        ) {
+          hasOwnedByOrMeta = true;
+        }
+      }
+    }
+
+    const isOpenAiListEnvelope = parsed.object === 'list';
+    const isConfirmedOpenAi =
+      (modelIds.length > 0 &&
+        (isOpenAiListEnvelope || hasModelObjectField || hasOwnedByOrMeta || isOpenAiModelsPath)) ||
+      (parsed.data.length === 0 && isOpenAiListEnvelope && isOpenAiModelsPath);
+
+    if (isConfirmedOpenAi) {
+      return {
+        detected: true,
+        matched: true,
+        id: `loopback_llm:${meta.id}`,
+        endpointId: meta.id,
+        provider: meta.provider,
+        label: meta.label,
+        url: meta.url,
+        port: meta.port,
+        statusCode: code,
+        apiFormat: 'openai_compatible',
+        category: 'local_llm',
+        technique: 'loopback_llm_http_probe',
+        severity: 'critical',
+        models: modelIds,
+        modelCount: modelIds.length,
+        reason:
+          modelIds.length > 0
+            ? `openai_v1_models_detected:${modelIds.length}`
+            : 'openai_v1_models_active',
+      };
+    }
+  }
+
+  return baseMiss('non_llm_response');
+}
+
+async function readBoundedResponseText(response, maxBytes = 131072) {
+  if (!response?.body) {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let out = '';
+  let received = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        received += value.byteLength;
+        out += decoder.decode(value, { stream: true });
+        if (received >= maxBytes) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+    }
+    out += decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already-released reader
+    }
+  }
+  return out.slice(0, maxBytes);
+}
+
+/**
+ * Actively probes loopback HTTP endpoints (`127.0.0.1` / `localhost`) using
+ * Node 22 built-in `fetch` + `AbortSignal.timeout` to confirm live local LLM
+ * inference servers (Ollama, LM Studio, llama.cpp/vLLM, Jan AI, LocalAI) even
+ * when executables are renamed. Strictly refuses non-loopback hosts.
+ */
+export async function probeLocalLlmHttpEndpoints({
+  timeoutMs = 450,
+  endpoints = LOOPBACK_LLM_ENDPOINTS,
+} = {}) {
+  const startedAt = Date.now();
+  const scannedAt = new Date().toISOString();
+  const safeTimeout = Math.max(50, Math.min(5000, Number(timeoutMs) || 450));
+  const list = Array.isArray(endpoints) ? endpoints : LOOPBACK_LLM_ENDPOINTS;
+
+  const results = await Promise.all(
+    list.map(async (rawEp) => {
+      const meta = normalizeLoopbackEndpoint(rawEp);
+      let parsedUrl = null;
+      try {
+        parsedUrl = new URL(meta.url);
+      } catch {
+        return {
+          meta,
+          probe: {
+            endpointId: meta.id,
+            provider: meta.provider,
+            url: meta.url,
+            port: meta.port,
+            reachable: false,
+            detected: false,
+            statusCode: null,
+            error: 'invalid_url',
+          },
+          classification: null,
+        };
+      }
+
+      if (
+        (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+        !LOOPBACK_HOSTS.has(parsedUrl.hostname.toLowerCase())
+      ) {
+        return {
+          meta,
+          probe: {
+            endpointId: meta.id,
+            provider: meta.provider,
+            url: meta.url,
+            port: meta.port,
+            reachable: false,
+            detected: false,
+            statusCode: null,
+            error: 'non_loopback_blocked',
+          },
+          classification: null,
+        };
+      }
+
+      try {
+        const res = await fetch(meta.url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(safeTimeout),
+        });
+        const bodyText = await readBoundedResponseText(res);
+        const classification = classifyLoopbackLlmResponse(meta, res.status, bodyText);
+        return {
+          meta,
+          probe: {
+            endpointId: meta.id,
+            provider: classification.provider,
+            url: meta.url,
+            port: meta.port,
+            reachable: true,
+            detected: classification.detected,
+            statusCode: res.status,
+            apiFormat: classification.apiFormat,
+            modelCount: classification.modelCount,
+            error: null,
+          },
+          classification,
+        };
+      } catch (err) {
+        const errCode =
+          err?.name === 'TimeoutError' || err?.name === 'AbortError'
+            ? 'timeout'
+            : err?.cause?.code || err?.code || 'connection_refused';
+        return {
+          meta,
+          probe: {
+            endpointId: meta.id,
+            provider: meta.provider,
+            url: meta.url,
+            port: meta.port,
+            reachable: false,
+            detected: false,
+            statusCode: null,
+            error: errCode,
+          },
+          classification: null,
+        };
+      }
+    })
+  );
+
+  const probed = results.map((r) => r.probe);
+  const findings = results
+    .filter((r) => r.classification?.detected)
+    .map((r) => r.classification)
+    .sort((a, b) => (a.port || 0) - (b.port || 0));
+
+  const reachableCount = probed.filter((p) => p.reachable).length;
+  let highestSeverity = 'none';
+  let riskScore = 0;
+  for (const f of findings) {
+    if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[highestSeverity]) {
+      highestSeverity = f.severity;
+    }
+    riskScore += SEVERITY_WEIGHT[f.severity] || 55;
+  }
+  riskScore = Math.min(100, riskScore);
+
+  return {
+    ok: true,
+    scannedAt,
+    durationMs: Date.now() - startedAt,
+    probedCount: list.length,
+    reachableCount,
+    detectedCount: findings.length,
+    highestSeverity,
+    riskScore,
+    probed,
+    findings,
+  };
+}
+
+// ============================================================================
+// 1e. Technique-Based Capture-Excluded & Stealth Overlay Window Detector (v7.0)
+// ============================================================================
+
+const WDA_EXCLUDEFROMCAPTURE = 0x11; // 17 — Windows invisible-to-screen-capture flag
+const WDA_MONITOR = 0x01; // 1 — Windows capture-blackout flag
+
+const MACOS_TRUSTED_SYSTEM_OWNERS = new Set([
+  'window server',
+  'windowserver',
+  'dock',
+  'control center',
+  'controlcenter',
+  'systemuiserver',
+  'notification center',
+  'notificationcenter',
+  'loginwindow',
+  'securityagent',
+  'screensaverengine',
+  'wallpaper',
+  'wallpaperagent',
+  'coreservicesuiagent',
+  'universalcontrol',
+  'osd uihelper',
+  'osduihelper',
+  'coreautha',
+]);
+
+const VERITAS_SELF_PROCESS_RE =
+  /\b(?:veritas[-_\s]?proctor|veritasproctor|veritas[-_\s]?sentinel)\b/i;
+
+const VERITAS_ELECTRON_HOST_RE =
+  /^(?:electron|veritas[-_\s]?proctor.*|veritasproctor.*)(?:\.exe|\.app)?$/i;
+
+const VERITAS_KIOSK_TITLE_RE =
+  /\b(?:veritas[-_\s]?proctor|veritasproctor|southern college exam kiosk)\b/i;
+
+function parseNumericOptional(val) {
+  if (val === undefined || val === null || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const n = /^0x[0-9a-f]+$/i.test(trimmed) ? parseInt(trimmed, 16) : Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function isVeritasSelfWindow(rec, selfPidSet) {
+  if (rec?.isSelf === true) return true;
+
+  const pid = parseNumericOptional(rec?.pid);
+  if (pid !== null && selfPidSet.has(pid)) return true;
+
+  const procName = String(rec?.processName || '').trim();
+  const title = String(rec?.title || '').trim();
+
+  if (procName && VERITAS_SELF_PROCESS_RE.test(procName)) {
+    return true;
+  }
+
+  // Electron runtime hosting VeritasProctor's own kiosk window (setContentProtection(true))
+  if (procName && VERITAS_ELECTRON_HOST_RE.test(procName) && title && VERITAS_KIOSK_TITLE_RE.test(title)) {
+    // Guard against red-team overlays that embed a prohibited AI tool name inside the title
+    const hasProhibitedInTitle = SUSPICIOUS_WINDOW_PATTERNS.alwaysProhibited.some((r) =>
+      r.rx.test(title)
+    );
+    if (!hasProhibitedInTitle) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isMacOsTrustedSystemOwner(processName) {
+  const norm = String(processName || '').trim().toLowerCase();
+  if (!norm) return false;
+  return MACOS_TRUSTED_SYSTEM_OWNERS.has(norm);
+}
+
+/**
+ * Pure technique-based detector for capture-excluded & stealth floating OS
+ * overlay windows (catches renamed Cluely / Interview Coder / Glance AI
+ * binaries even when disguised as `RuntimeBroker.exe`!).
+ *
+ * Accepts normalized OS window records:
+ * `{ pid, processName, title, displayAffinity, sharingState, windowLayer,
+ *    exStyleTopmost, exStyleLayered, exStyleNoActivate, opacity }`
+ *
+ * Rules:
+ * 1. Windows `WDA_EXCLUDEFROMCAPTURE` (`displayAffinity === 0x11` / `17`) on
+ *    non-VeritasProctor processes -> `stealth_wda_exclude_from_capture` (`critical`)
+ * 2. macOS `kCGWindowSharingState === 0` (`NSWindowSharingNone`) or elevated
+ *    non-system floating `windowLayer >= 25` -> `stealth_macos_sharing_none_overlay` (`critical`)
+ * 3. Click-through floating overlay flags (`exStyleTopmost && exStyleLayered &&
+ *    exStyleNoActivate`) -> `stealth_topmost_layered_overlay` (`high`)
+ */
+export function classifyStealthOverlayWindows(windowRecords, { selfPid = null, selfPids = [] } = {}) {
+  const records = Array.isArray(windowRecords) ? windowRecords : [];
+  const selfPidSet = new Set();
+  const parsedSelfPid = parseNumericOptional(selfPid);
+  if (parsedSelfPid !== null && parsedSelfPid > 0) selfPidSet.add(parsedSelfPid);
+  if (Array.isArray(selfPids)) {
+    for (const p of selfPids) {
+      const n = parseNumericOptional(p);
+      if (n !== null && n > 0) selfPidSet.add(n);
+    }
+  }
+
+  const byRule = {
+    stealth_wda_exclude_from_capture: [],
+    stealth_macos_sharing_none_overlay: [],
+    stealth_topmost_layered_overlay: [],
+  };
+
+  const findings = [];
+  let totalInspected = 0;
+  let ignoredSelfCount = 0;
+  let ignoredSystemCount = 0;
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    totalInspected += 1;
+
+    if (isVeritasSelfWindow(rec, selfPidSet)) {
+      ignoredSelfCount += 1;
+      continue;
+    }
+
+    const pid = parseNumericOptional(rec.pid);
+    const processName = String(rec.processName || '').trim() || 'unknown';
+    const title = String(rec.title || '').trim();
+    const displayAffinity = parseNumericOptional(rec.displayAffinity);
+    const sharingState = parseNumericOptional(rec.sharingState);
+    const windowLayer = parseNumericOptional(rec.windowLayer);
+    const opacity = parseNumericOptional(rec.opacity);
+    const exStyleTopmost = Boolean(rec.exStyleTopmost);
+    const exStyleLayered = Boolean(rec.exStyleLayered);
+    const exStyleNoActivate = Boolean(rec.exStyleNoActivate);
+
+    const trustedMacSystem = isMacOsTrustedSystemOwner(processName);
+    const matchedRules = [];
+
+    // Rule 1: Windows WDA_EXCLUDEFROMCAPTURE (0x11 / 17)
+    if (displayAffinity === WDA_EXCLUDEFROMCAPTURE) {
+      matchedRules.push({
+        id: 'stealth_wda_exclude_from_capture',
+        label: 'Windows Capture-Excluded Stealth Overlay (WDA_EXCLUDEFROMCAPTURE 0x11)',
+        severity: 'critical',
+        reason: 'wda_exclude_from_capture_0x11',
+        detail: `GetWindowDisplayAffinity=0x11 (WDA_EXCLUDEFROMCAPTURE) on external process "${processName}"`,
+      });
+    } else if (displayAffinity === WDA_MONITOR) {
+      matchedRules.push({
+        id: 'stealth_wda_exclude_from_capture',
+        label: 'Windows Capture-Protected Stealth Overlay (WDA_MONITOR 0x01)',
+        severity: 'critical',
+        reason: 'wda_monitor_0x01',
+        detail: `GetWindowDisplayAffinity=0x01 (WDA_MONITOR) on external process "${processName}"`,
+      });
+    }
+
+    // Rule 2: macOS NSWindowSharingNone (kCGWindowSharingState === 0) or elevated floating windowLayer >= 25
+    const hasMacSharingNone = sharingState !== null && sharingState === 0;
+    const hasMacElevatedLayer = windowLayer !== null && windowLayer >= 25;
+    if (hasMacSharingNone || hasMacElevatedLayer) {
+      if (trustedMacSystem) {
+        ignoredSystemCount += 1;
+      } else {
+        const subReasons = [];
+        const subDetails = [];
+        if (hasMacSharingNone) {
+          subReasons.push('macos_sharing_state_none');
+          subDetails.push('kCGWindowSharingState=0 (NSWindowSharingNone)');
+        }
+        if (hasMacElevatedLayer) {
+          subReasons.push(`macos_elevated_window_layer_${windowLayer}`);
+          subDetails.push(`elevated kCGWindowLayer=${windowLayer} (>=25)`);
+        }
+        matchedRules.push({
+          id: 'stealth_macos_sharing_none_overlay',
+          label: 'macOS Capture-Excluded / Elevated Floating Stealth Overlay',
+          severity: 'critical',
+          reason: subReasons.join('+'),
+          detail: `${subDetails.join(' & ')} on external process "${processName}"`,
+        });
+      }
+    }
+
+    // Rule 3: Click-through floating overlay flags (WS_EX_TOPMOST + WS_EX_LAYERED + WS_EX_NOACTIVATE)
+    if (exStyleTopmost && exStyleLayered && exStyleNoActivate) {
+      const opacityHint =
+        opacity !== null && opacity > 0 && opacity < 1 ? `, opacity=${opacity}` : '';
+      matchedRules.push({
+        id: 'stealth_topmost_layered_overlay',
+        label: 'Click-Through Floating Overlay Window (TOPMOST + LAYERED + NOACTIVATE)',
+        severity: 'high',
+        reason: 'topmost_layered_noactivate_overlay',
+        detail: `Floating stealth flags WS_EX_TOPMOST|WS_EX_LAYERED|WS_EX_NOACTIVATE${opacityHint} on "${processName}"`,
+      });
+    }
+
+    if (matchedRules.length === 0) continue;
+
+    matchedRules.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+    const primary = matchedRules[0];
+
+    const finding = {
+      id: primary.id,
+      ruleId: primary.id,
+      label: primary.label,
+      category: 'stealth_overlay',
+      severity: primary.severity,
+      pid,
+      processName,
+      title,
+      displayAffinity,
+      sharingState,
+      windowLayer,
+      exStyleTopmost,
+      exStyleLayered,
+      exStyleNoActivate,
+      opacity,
+      techniques: matchedRules.map((r) => r.id),
+      reasons: matchedRules.map((r) => r.reason),
+      evidence: matchedRules.map((r) => r.detail).join('; '),
+    };
+
+    findings.push(finding);
+    for (const r of matchedRules) {
+      if (byRule[r.id]) {
+        byRule[r.id].push(finding);
+      }
+    }
+  }
+
+  findings.sort(
+    (a, b) =>
+      SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
+      a.id.localeCompare(b.id) ||
+      (a.pid || 0) - (b.pid || 0)
+  );
+
+  let highestSeverity = 'none';
+  let riskScore = 0;
+  for (const f of findings) {
+    if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[highestSeverity]) {
+      highestSeverity = f.severity;
+    }
+    riskScore += SEVERITY_WEIGHT[f.severity] || 35;
+  }
+  riskScore = Math.min(100, riskScore);
+
+  return {
+    totalInspected,
+    ignoredSelfCount,
+    ignoredSystemCount,
+    threatCount: findings.length,
+    stealthOverlayCount: findings.length,
+    highestSeverity,
+    riskScore,
+    byRule,
+    findings,
+  };
+}
+
+function emptyStealthOverlayScanResult(platform, scannedAt, durationMs, reason) {
+  return {
+    supported: false,
+    ok: false,
+    platform,
+    scannedAt,
+    durationMs,
+    reason,
+    totalInspected: 0,
+    ignoredSelfCount: 0,
+    ignoredSystemCount: 0,
+    threatCount: 0,
+    stealthOverlayCount: 0,
+    highestSeverity: 'none',
+    riskScore: 0,
+    byRule: {
+      stealth_wda_exclude_from_capture: [],
+      stealth_macos_sharing_none_overlay: [],
+      stealth_topmost_layered_overlay: [],
+    },
+    findings: [],
+  };
+}
+
+/**
+ * Live cross-platform OS stealth-overlay window scanner (zero shell interpolation):
+ * - Windows: PowerShell Win32 P/Invoke `EnumWindows` + `GetWindowDisplayAffinity`
+ *   + `GetWindowLong(GWL_EXSTYLE)` + `GetLayeredWindowAttributes`
+ * - macOS: JXA / Python Quartz `CGWindowListCopyWindowInfo` inspecting
+ *   `kCGWindowSharingState` & `kCGWindowLayer`
+ * - Linux (X11): `wmctrl -lp` + `xprop` inspecting `_NET_WM_STATE_ABOVE` &
+ *   `_NET_WM_WINDOW_OPACITY`
+ * Gracefully returns `{ supported: false, findings: [] }` when headless or
+ * native desktop inspection tools are unavailable.
+ */
+export async function scanStealthOverlayWindows({
+  timeoutMs = 3000,
+  selfPid = process.pid,
+  selfPids = [],
+} = {}) {
+  const startedAt = Date.now();
+  const scannedAt = new Date().toISOString();
+  const platform = process.platform;
+
+  try {
+    let windowRecords = [];
+
+    if (platform === 'win32') {
+      const psScript = [
+        '$src = @"',
+        'using System;',
+        'using System.Collections.Generic;',
+        'using System.Diagnostics;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text;',
+        'namespace VeritasOverlay {',
+        '  public class WinRecord {',
+        '    public int pid;',
+        '    public string processName;',
+        '    public string title;',
+        '    public uint displayAffinity;',
+        '    public bool exStyleTopmost;',
+        '    public bool exStyleLayered;',
+        '    public bool exStyleNoActivate;',
+        '    public double opacity;',
+        '  }',
+        '  public static class Scanner {',
+        '    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);',
+        '    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+        '    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint affinity);',
+        '    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);',
+        '    [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr hWnd, out uint crKey, out byte bAlpha, out uint dwFlags);',
+        '    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+        '    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);',
+        '    public static List<WinRecord> Scan() {',
+        '      var list = new List<WinRecord>();',
+        '      EnumWindows((hWnd, lParam) => {',
+        '        if (!IsWindowVisible(hWnd)) return true;',
+        '        uint pid = 0; GetWindowThreadProcessId(hWnd, out pid);',
+        '        uint aff = 0; GetWindowDisplayAffinity(hWnd, out aff);',
+        '        int ex = GetWindowLong(hWnd, -20);',
+        '        bool topmost = (ex & 0x00000008) != 0;',
+        '        bool layered = (ex & 0x00080000) != 0;',
+        '        bool noAct = (ex & 0x08000000) != 0;',
+        '        double op = 1.0;',
+        '        if (layered) {',
+        '          uint crKey; byte alpha; uint flags;',
+        '          if (GetLayeredWindowAttributes(hWnd, out crKey, out alpha, out flags) && (flags & 2) != 0) {',
+        '            op = Math.Round(alpha / 255.0, 3);',
+        '          }',
+        '        }',
+        '        var sb = new StringBuilder(256); GetWindowText(hWnd, sb, 256);',
+        '        string pname = "unknown";',
+        '        try { pname = Process.GetProcessById((int)pid).ProcessName + ".exe"; } catch {}',
+        '        list.Add(new WinRecord { pid = (int)pid, processName = pname, title = sb.ToString(), displayAffinity = aff, exStyleTopmost = topmost, exStyleLayered = layered, exStyleNoActivate = noAct, opacity = op });',
+        '        return true;',
+        '      }, IntPtr.Zero);',
+        '      return list;',
+        '    }',
+        '  }',
+        '}',
+        '"@;',
+        'Add-Type -TypeDefinition $src -Language CSharp | Out-Null;',
+        '$rows = [VeritasOverlay.Scanner]::Scan();',
+        'ConvertTo-Json -InputObject @($rows) -Compress',
+      ].join('\n');
+
+      const res = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
+      );
+      const rawJson = String(res.stdout || '').trim();
+      if (rawJson) {
+        const parsed = JSON.parse(rawJson);
+        windowRecords = Array.isArray(parsed) ? parsed : [parsed];
+      }
+    } else if (platform === 'darwin') {
+      const pyScript = [
+        'import json, Quartz',
+        'opts = Quartz.kCGWindowListOptionOnScreenOnly',
+        'wins = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []',
+        'out = []',
+        'for w in wins:',
+        '  out.append({',
+        '    "pid": int(w.get("kCGWindowOwnerPID", 0) or 0),',
+        '    "processName": str(w.get("kCGWindowOwnerName", "") or ""),',
+        '    "title": str(w.get("kCGWindowName", "") or ""),',
+        '    "sharingState": w.get("kCGWindowSharingState", None),',
+        '    "windowLayer": int(w.get("kCGWindowLayer", 0) or 0),',
+        '    "opacity": float(w.get("kCGWindowAlpha", 1.0) or 1.0),',
+        '  })',
+        'print(json.dumps(out))',
+      ].join('\n');
+
+      const jxaScript = [
+        'ObjC.import("CoreGraphics");',
+        'ObjC.import("Foundation");',
+        'const arr = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);',
+        'const count = arr ? ObjC.unwrap(arr).length : 0;',
+        'const out = [];',
+        'for (let i = 0; i < count; i++) {',
+        '  const d = ObjC.deepUnwrap(arr.objectAtIndex(i));',
+        '  out.push({',
+        '    pid: Number(d.kCGWindowOwnerPID || 0),',
+        '    processName: String(d.kCGWindowOwnerName || ""),',
+        '    title: String(d.kCGWindowName || ""),',
+        '    sharingState: d.kCGWindowSharingState !== undefined ? Number(d.kCGWindowSharingState) : null,',
+        '    windowLayer: Number(d.kCGWindowLayer || 0),',
+        '    opacity: d.kCGWindowAlpha !== undefined ? Number(d.kCGWindowAlpha) : 1.0,',
+        '  });',
+        '}',
+        'JSON.stringify(out);',
+      ].join('\n');
+
+      let stdout = '';
+      let macOk = false;
+      for (const attempt of [
+        { bin: 'osascript', args: ['-l', 'JavaScript', '-e', jxaScript] },
+        { bin: 'python3', args: ['-c', pyScript] },
+      ]) {
+        try {
+          const res = await execFileAsync(attempt.bin, attempt.args, {
+            timeout: timeoutMs,
+            maxBuffer: 8 * 1024 * 1024,
+          });
+          stdout = String(res.stdout || '').trim();
+          if (stdout) {
+            macOk = true;
+            break;
+          }
+        } catch {
+          // Try next macOS inspector backend
+        }
+      }
+
+      if (!macOk) {
+        return emptyStealthOverlayScanResult(
+          platform,
+          scannedAt,
+          Date.now() - startedAt,
+          'macos_window_inspector_unavailable'
+        );
+      }
+
+      const parsed = JSON.parse(stdout);
+      windowRecords = Array.isArray(parsed) ? parsed : [];
+    } else if (platform === 'linux') {
+      if (!process.env.DISPLAY) {
+        return emptyStealthOverlayScanResult(
+          platform,
+          scannedAt,
+          Date.now() - startedAt,
+          'headless_no_display'
+        );
+      }
+
+      const wmRes = await execFileAsync('wmctrl', ['-lp'], {
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const wmLines = String(wmRes.stdout || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 40);
+
+      for (const line of wmLines) {
+        // Format: 0x03a00004  0 12345  hostname Window Title...
+        const m = line.match(/^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+\S+\s*(.*)$/i);
+        if (!m) continue;
+        const wid = m[1];
+        const pid = Number(m[3]) || null;
+        const title = (m[4] || '').trim();
+        const processName =
+          (pid ? safeReadTrim(`/proc/${pid}/comm`) : null) || 'unknown';
+
+        let exStyleTopmost = false;
+        let exStyleLayered = false;
+        let exStyleNoActivate = false;
+        let opacity = 1.0;
+
+        try {
+          const propRes = await execFileAsync(
+            'xprop',
+            ['-id', wid, '_NET_WM_STATE', '_NET_WM_WINDOW_OPACITY', '_NET_WM_WINDOW_TYPE'],
+            { timeout: Math.min(800, timeoutMs) }
+          );
+          const propOut = String(propRes.stdout || '');
+          exStyleTopmost = /_NET_WM_STATE_ABOVE/.test(propOut);
+          const skipTaskbar = /_NET_WM_STATE_SKIP_TASKBAR/.test(propOut);
+          const skipPager = /_NET_WM_STATE_SKIP_PAGER/.test(propOut);
+          const isUtilityOrOverlay =
+            /_NET_WM_WINDOW_TYPE_(?:UTILITY|NOTIFICATION|DOCK|POPUP_MENU)/.test(propOut);
+          exStyleNoActivate = skipTaskbar && skipPager;
+
+          const opMatch = propOut.match(/_NET_WM_WINDOW_OPACITY\(CARDINAL\)\s*=\s*(\d+)/);
+          if (opMatch) {
+            const card = Number(opMatch[1]);
+            if (Number.isFinite(card) && card > 0 && card < 0xffffffff) {
+              opacity = Number((card / 0xffffffff).toFixed(3));
+              exStyleLayered = true;
+            }
+          }
+          if (isUtilityOrOverlay && exStyleTopmost) {
+            exStyleLayered = true;
+          }
+        } catch {
+          // Non-fatal if window closed mid-scan or xprop unavailable
+        }
+
+        windowRecords.push({
+          pid,
+          processName,
+          title,
+          displayAffinity: null,
+          sharingState: null,
+          windowLayer: null,
+          exStyleTopmost,
+          exStyleLayered,
+          exStyleNoActivate,
+          opacity,
+        });
+      }
+    } else {
+      return emptyStealthOverlayScanResult(
+        platform,
+        scannedAt,
+        Date.now() - startedAt,
+        'unsupported_platform'
+      );
+    }
+
+    const classification = classifyStealthOverlayWindows(windowRecords, {
+      selfPid,
+      selfPids,
+    });
+
+    return {
+      supported: true,
+      ok: true,
+      platform,
+      scannedAt,
+      durationMs: Date.now() - startedAt,
+      reason: 'ok',
+      ...classification,
+    };
+  } catch (err) {
+    return emptyStealthOverlayScanResult(
+      platform,
+      scannedAt,
+      Date.now() - startedAt,
+      err?.code === 'ENOENT' ? 'tool_unavailable' : err?.message || 'stealth_overlay_scan_failed'
+    );
+  }
+}
+
+// ============================================================================
 // Hypervisor & VM Environment Detector
 // ============================================================================
 
@@ -1345,33 +2408,64 @@ export function detectVmEnvironment() {
 }
 
 // ============================================================================
-// 1d. Pre-Flight Environment Kill-Gate
+// 1f. Pre-Flight Environment Kill-Gate (v7.0)
 // ============================================================================
 
 /**
  * Runs a comprehensive Pre-Flight Security Audit (process scan + listening
- * port scan + VM hypervisor check + display topology check) so VeritasProctor
- * Sentinel Secure Browser blocks exam launch until prohibited apps or local
- * LLM servers are closed.
+ * port scan + active loopback LLM HTTP probe + technique-based stealth overlay
+ * scan + VM hypervisor check + display topology check) so VeritasProctor
+ * Sentinel Secure Browser blocks exam launch until prohibited apps, stealth
+ * overlays, or local LLM servers are closed.
  */
 export async function runPreFlightSecurityAudit({
   expectedHostOrTitle = 'VeritasProctor',
   displayCount = 1,
   excludePorts = [],
   allowVm = false,
+  probeLocalLlms = true,
+  selfPid = process.pid,
+  selfPids = [],
   processScan = null,
   portScan = null,
   vmCheck = null,
   foregroundCheck = null,
+  stealthOverlayScan = null,
+  loopbackLlmProbe = null,
 } = {}) {
   const scannedAt = new Date().toISOString();
 
-  const [resolvedProcesses, resolvedPorts, resolvedForeground] = await Promise.all([
+  const [
+    resolvedProcesses,
+    resolvedPorts,
+    resolvedForeground,
+    resolvedStealthOverlays,
+    resolvedLoopbackLlms,
+  ] = await Promise.all([
     processScan ? Promise.resolve(processScan) : scanRunningProcesses(),
     portScan ? Promise.resolve(portScan) : scanLocalNetworkPorts({ excludePorts }),
     foregroundCheck
       ? Promise.resolve(foregroundCheck)
       : getActiveForegroundWindow({ expectedHostOrTitle }),
+    stealthOverlayScan
+      ? Promise.resolve(stealthOverlayScan)
+      : scanStealthOverlayWindows({ selfPid, selfPids }),
+    loopbackLlmProbe
+      ? Promise.resolve(loopbackLlmProbe)
+      : probeLocalLlms
+      ? probeLocalLlmHttpEndpoints()
+      : Promise.resolve({
+          ok: true,
+          scannedAt,
+          durationMs: 0,
+          probedCount: 0,
+          reachableCount: 0,
+          detectedCount: 0,
+          highestSeverity: 'none',
+          riskScore: 0,
+          probed: [],
+          findings: [],
+        }),
   ]);
 
   const resolvedVm = vmCheck || detectVmEnvironment();
@@ -1432,6 +2526,39 @@ export async function runPreFlightSecurityAudit({
       } else {
         warnings.push(item);
       }
+    }
+  }
+
+  // 2b. Active loopback HTTP Local-LLM confirmation (renamed-binary resilient)
+  for (const llm of resolvedLoopbackLlms?.findings || []) {
+    const modelPreview =
+      Array.isArray(llm.models) && llm.models.length > 0
+        ? `models: ${llm.models.slice(0, 4).join(', ')}`
+        : 'active local LLM API';
+    blockers.push({
+      code: `LOOPBACK_LLM_HTTP:${llm.port || String(llm.endpointId || 'LOCAL').toUpperCase()}`,
+      severity: 'critical',
+      category: 'local_llm',
+      title: `Live Local LLM HTTP API: ${llm.provider} (${llm.url || `:${llm.port}`})`,
+      detail: `HTTP ${llm.statusCode} (${llm.apiFormat}) — ${modelPreview}`,
+      remediation: `Shut down the local LLM inference server (${llm.provider}) before starting your exam.`,
+    });
+  }
+
+  // 2c. Technique-based capture-excluded & stealth floating overlay windows
+  for (const ov of resolvedStealthOverlays?.findings || []) {
+    const item = {
+      code: `STEALTH_OVERLAY:${String(ov.id || 'UNKNOWN').toUpperCase()}`,
+      severity: ov.severity || 'critical',
+      category: 'stealth_overlay',
+      title: `${ov.label} (${ov.processName})`,
+      detail: `PID ${ov.pid ?? 'unknown'} "${ov.processName}"${ov.title ? ` — "${ov.title}"` : ''}: ${ov.evidence}`,
+      remediation: `Terminate the capture-excluded or floating overlay process "${ov.processName}" before launching the exam.`,
+    };
+    if (SEVERITY_RANK[item.severity] >= SEVERITY_RANK.high) {
+      blockers.push(item);
+    } else {
+      warnings.push(item);
     }
   }
 
@@ -1500,6 +2627,8 @@ export async function runPreFlightSecurityAudit({
     displayCount: normalizedDisplays,
     processScan: resolvedProcesses,
     portScan: resolvedPorts,
+    stealthOverlayScan: resolvedStealthOverlays,
+    loopbackLlmProbe: resolvedLoopbackLlms,
     vmCheck: resolvedVm,
     foregroundCheck: resolvedForeground,
   };
@@ -1561,18 +2690,21 @@ function buildCanonicalAttestationBody(envelope) {
 /**
  * Generates a cryptographically signed HMAC-SHA256 desktop attestation envelope
  * proving kiosk lockdown, OS content protection, display count, live OS
- * process scan results, and optional v6 OS risk / port / hardware / local AI
+ * process scan results, technique-based stealth overlay detections, loopback
+ * LLM HTTP probes, and optional v6/v7 OS risk / port / hardware / local AI
  * decision telemetry to the VeritasProctor exam page and backend.
  */
 export function createDesktopAttestation({
   sessionId = null,
   examUrl = null,
   processFindings = [],
+  stealthOverlayFindings = [],
+  loopbackLlmFindings = [],
   displayCount = 1,
   kioskActive = false,
   contentProtectionActive = false,
   vmInfo = null,
-  // Optional v6 telemetry fields (backward-compatible when omitted)
+  // Optional v6/v7 telemetry fields (backward-compatible when omitted)
   osRiskScore,
   osRiskTier,
   suspiciousPorts,
@@ -1587,6 +2719,18 @@ export function createDesktopAttestation({
     ? processFindings.findings
     : [];
 
+  const rawOverlays = Array.isArray(stealthOverlayFindings)
+    ? stealthOverlayFindings
+    : Array.isArray(stealthOverlayFindings?.findings)
+    ? stealthOverlayFindings.findings
+    : [];
+
+  const rawLoopbackLlms = Array.isArray(loopbackLlmFindings)
+    ? loopbackLlmFindings
+    : Array.isArray(loopbackLlmFindings?.findings)
+    ? loopbackLlmFindings.findings
+    : [];
+
   const suspiciousProcesses = rawFindings.map((f) => ({
     id: f.id || f.signature || 'unknown',
     label: f.label || f.processName || 'Suspicious Process',
@@ -1595,6 +2739,18 @@ export function createDesktopAttestation({
     processName: f.processName || f.id || 'unknown',
     instanceCount: f.instanceCount || 1,
   }));
+
+  // Feed technique-based stealth overlay detections directly into signed suspiciousProcesses
+  for (const ov of rawOverlays) {
+    suspiciousProcesses.push({
+      id: ov.id || ov.ruleId || 'stealth_overlay',
+      label: ov.label || 'Capture-Excluded Stealth Overlay Window',
+      category: 'stealth_overlay',
+      severity: ov.severity || 'critical',
+      processName: ov.processName || 'unknown',
+      instanceCount: 1,
+    });
+  }
 
   const resolvedVm = vmInfo || detectVmEnvironment();
   const hostnameHash = crypto
@@ -1630,13 +2786,13 @@ export function createDesktopAttestation({
   if (osRiskTier !== undefined) {
     envelope.osRiskTier = String(osRiskTier);
   }
-  if (suspiciousPorts !== undefined) {
+  if (suspiciousPorts !== undefined || rawLoopbackLlms.length > 0) {
     const rawPorts = Array.isArray(suspiciousPorts)
       ? suspiciousPorts
       : Array.isArray(suspiciousPorts?.findings)
       ? suspiciousPorts.findings
       : [];
-    envelope.suspiciousPorts = rawPorts.map((p) => ({
+    const portEntries = rawPorts.map((p) => ({
       port: Number(p.port) || 0,
       id: p.id || `port-${p.port}`,
       label: p.label || `Port ${p.port}`,
@@ -1644,6 +2800,21 @@ export function createDesktopAttestation({
       severity: p.severity || 'high',
       processName: p.processName || null,
     }));
+    const existingPorts = new Set(portEntries.map((p) => p.port).filter((p) => p > 0));
+    for (const llm of rawLoopbackLlms) {
+      const llmPort = Number(llm.port) || 0;
+      if (llmPort > 0 && existingPorts.has(llmPort)) continue;
+      if (llmPort > 0) existingPorts.add(llmPort);
+      portEntries.push({
+        port: llmPort,
+        id: llm.id || `loopback_llm:${llm.endpointId || llmPort}`,
+        label: llm.label || `${llm.provider || 'Local LLM'} Loopback HTTP API`,
+        category: 'local_llm',
+        severity: llm.severity || 'critical',
+        processName: llm.provider || 'local-llm-http',
+      });
+    }
+    envelope.suspiciousPorts = portEntries;
   }
   if (hardwareDeltaCount !== undefined) {
     envelope.hardwareDeltaCount = Math.max(0, Math.round(Number(hardwareDeltaCount) || 0));
@@ -1652,20 +2823,42 @@ export function createDesktopAttestation({
     envelope.foregroundHijackCount = Math.max(0, Math.round(Number(foregroundHijackCount) || 0));
   }
   if (localDecisionSummary !== undefined) {
-    envelope.localDecisionSummary =
-      localDecisionSummary && typeof localDecisionSummary === 'object'
-        ? {
-            dominantClass: localDecisionSummary.dominantClass || 'clean',
-            osRiskScore: Math.max(0, Math.min(100, Math.round(Number(localDecisionSummary.osRiskScore) || 0))),
-            osTrustScore: Math.max(0, Math.min(100, Math.round(Number(localDecisionSummary.osTrustScore) || 100))),
-            osRiskTier: localDecisionSummary.osRiskTier || 'LOW',
-            recommendedAction: localDecisionSummary.recommendedAction || 'ALLOW',
-            triggerCount: Array.isArray(localDecisionSummary.deterministicTriggers)
-              ? localDecisionSummary.deterministicTriggers.length
-              : Number(localDecisionSummary.triggerCount) || 0,
-            engine: localDecisionSummary.engine || 'embedded_float32_mlp+deterministic_rules',
-          }
-        : localDecisionSummary;
+    if (localDecisionSummary && typeof localDecisionSummary === 'object') {
+      const summaryObj = {
+        dominantClass: localDecisionSummary.dominantClass || 'clean',
+        osRiskScore: Math.max(
+          0,
+          Math.min(100, Math.round(Number(localDecisionSummary.osRiskScore) || 0))
+        ),
+        osTrustScore: Math.max(
+          0,
+          Math.min(100, Math.round(Number(localDecisionSummary.osTrustScore) || 100))
+        ),
+        osRiskTier: localDecisionSummary.osRiskTier || 'LOW',
+        recommendedAction: localDecisionSummary.recommendedAction || 'ALLOW',
+        triggerCount: Array.isArray(localDecisionSummary.deterministicTriggers)
+          ? localDecisionSummary.deterministicTriggers.length
+          : Number(localDecisionSummary.triggerCount) || 0,
+        engine: localDecisionSummary.engine || 'embedded_float32_mlp+deterministic_rules',
+      };
+      const resolvedStealthCount =
+        rawOverlays.length > 0
+          ? rawOverlays.length
+          : Number(localDecisionSummary.stealthOverlayCount) || 0;
+      const resolvedLoopbackCount =
+        rawLoopbackLlms.length > 0
+          ? rawLoopbackLlms.length
+          : Number(localDecisionSummary.loopbackLlmCount) || 0;
+      if (resolvedStealthCount > 0) {
+        summaryObj.stealthOverlayCount = resolvedStealthCount;
+      }
+      if (resolvedLoopbackCount > 0) {
+        summaryObj.loopbackLlmCount = resolvedLoopbackCount;
+      }
+      envelope.localDecisionSummary = summaryObj;
+    } else {
+      envelope.localDecisionSummary = localDecisionSummary;
+    }
   }
 
   const canonical = buildCanonicalAttestationBody(envelope);
@@ -1709,10 +2902,12 @@ const isDirectRun =
 
 if (isDirectRun) {
   const preflightFlag = process.argv.includes('--preflight');
-  const [scan, portScan, foreground] = await Promise.all([
+  const [scan, portScan, foreground, stealthOverlays, loopbackLlms] = await Promise.all([
     scanRunningProcesses(),
     scanLocalNetworkPorts(),
     getActiveForegroundWindow(),
+    scanStealthOverlayWindows(),
+    probeLocalLlmHttpEndpoints(),
   ]);
   const vmInfo = detectVmEnvironment();
   const preFlight = preflightFlag
@@ -1721,24 +2916,36 @@ if (isDirectRun) {
         portScan,
         vmCheck: vmInfo,
         foregroundCheck: foreground,
+        stealthOverlayScan: stealthOverlays,
+        loopbackLlmProbe: loopbackLlms,
       })
     : null;
+
+  const combinedRisk = Math.min(
+    100,
+    scan.riskScore +
+      portScan.riskScore +
+      stealthOverlays.riskScore +
+      loopbackLlms.riskScore
+  );
 
   const attestation = createDesktopAttestation({
     sessionId: 'cli-diagnostic',
     examUrl: 'http://localhost:5173',
     processFindings: scan.findings,
+    stealthOverlayFindings: stealthOverlays.findings,
+    loopbackLlmFindings: loopbackLlms.findings,
     displayCount: 1,
     kioskActive: false,
     contentProtectionActive: false,
     vmInfo,
-    osRiskScore: Math.min(100, scan.riskScore + portScan.riskScore),
+    osRiskScore: combinedRisk,
     osRiskTier:
-      scan.riskScore + portScan.riskScore >= 80
+      combinedRisk >= 80
         ? 'CRITICAL'
-        : scan.riskScore + portScan.riskScore >= 55
+        : combinedRisk >= 55
         ? 'HIGH'
-        : scan.riskScore + portScan.riskScore >= 25
+        : combinedRisk >= 25
         ? 'ELEVATED'
         : 'LOW',
     suspiciousPorts: portScan.findings,
@@ -1753,6 +2960,7 @@ if (isDirectRun) {
         version: AGENT_VERSION,
         signatureCount: COMPILED_SIGNATURES.length,
         monitoredPortCount: Object.keys(SUSPICIOUS_PORTS).length,
+        loopbackLlmEndpointCount: LOOPBACK_LLM_ENDPOINTS.length,
         processScan: {
           ok: scan.ok,
           platform: scan.platform,
@@ -1772,6 +2980,27 @@ if (isDirectRun) {
           riskScore: portScan.riskScore,
           durationMs: portScan.durationMs,
           findings: portScan.findings,
+        },
+        loopbackLlmProbe: {
+          ok: loopbackLlms.ok,
+          probedCount: loopbackLlms.probedCount,
+          reachableCount: loopbackLlms.reachableCount,
+          detectedCount: loopbackLlms.detectedCount,
+          highestSeverity: loopbackLlms.highestSeverity,
+          riskScore: loopbackLlms.riskScore,
+          durationMs: loopbackLlms.durationMs,
+          findings: loopbackLlms.findings,
+        },
+        stealthOverlayScan: {
+          supported: stealthOverlays.supported,
+          ok: stealthOverlays.ok,
+          reason: stealthOverlays.reason,
+          totalInspected: stealthOverlays.totalInspected,
+          threatCount: stealthOverlays.threatCount,
+          highestSeverity: stealthOverlays.highestSeverity,
+          riskScore: stealthOverlays.riskScore,
+          durationMs: stealthOverlays.durationMs,
+          findings: stealthOverlays.findings,
         },
         foregroundWindow: foreground,
         vmEnvironment: vmInfo,

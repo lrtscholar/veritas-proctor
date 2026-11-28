@@ -1,0 +1,32 @@
+{
+  "schema": "veritas-proctor-electron-fuses-v1",
+  "agentVersion": "7.0.0",
+  "fuseVersion": "V1",
+  "resetAdHocDarwinSignature": true,
+  "description": "Production @electron/fuses binary hardening profile for VeritasProctor Sentinel Desktop v7.0 — neutralizes ELECTRON_RUN_AS_NODE, NODE_OPTIONS injection, V8 CLI inspector attachment, and ASAR tampering (CVE-2024-23738..23743 / HackTricks Electron Hardening).",
+  "fuses": {
+    "RunAsNode": false,
+    "EnableCookieEncryption": true,
+    "EnableNodeOptionsEnvironmentVariable": false,
+    "EnableNodeCliInspectArguments": false,
+    "EnableEmbeddedAsarIntegrityValidation": true,
+    "OnlyLoadAppFromAsar": true,
+    "LoadBrowserProcessSpecificV8Snapshot": false,
+    "GrantFileProtocolExtraPrivileges": false
+  },
+  "rationale": {
+    "RunAsNode": "Blocks ELECTRON_RUN_AS_NODE=1 from repurposing the signed Electron executable as an arbitrary Node.js runtime to bypass kiosk lockdown.",
+    "EnableCookieEncryption": "Forces OS keystore-backed encryption for Electron session cookies and Southern College exam authentication tokens.",
+    "EnableNodeOptionsEnvironmentVariable": "Ignores NODE_OPTIONS (--require / --import / --inspect) environment variable injection at process launch.",
+    "EnableNodeCliInspectArguments": "Disables --inspect, --inspect-brk, and --inspect-port V8 debugger flags on packaged Electron binaries.",
+    "EnableEmbeddedAsarIntegrityValidation": "Verifies cryptographic SHA-256 ASAR header integrity against the signed binary on boot (blocks SEBPatch-style binary/script swapping).",
+    "OnlyLoadAppFromAsar": "Prevents Electron from loading unpacked filesystem overrides outside the signed app.asar archive.",
+    "LoadBrowserProcessSpecificV8Snapshot": "Disabled to maintain deterministic cross-platform institutional x64/arm64 builds.",
+    "GrantFileProtocolExtraPrivileges": "Restricts file:// privileges so local documents cannot weaken strict origin allowlist isolation."
+  },
+  "applyInstructions": {
+    "package": "@electron/fuses",
+    "cliExample": "npx @electron/fuses write --app <path-to-packaged-electron-binary> RunAsNode=off EnableCookieEncryption=on EnableNodeOptionsEnvironmentVariable=off EnableNodeCliInspectArguments=off EnableEmbeddedAsarIntegrityValidation=on OnlyLoadAppFromAsar=on",
+    "pipelineHook": "Invoke flipFuses() in electron-builder afterPack hook using fuses.config.json before Authenticode / Apple Developer ID code signing."
+  }
+}

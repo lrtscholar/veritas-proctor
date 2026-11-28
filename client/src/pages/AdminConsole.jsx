@@ -36,7 +36,7 @@ import { api } from '../engines/apiClient.js';
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const EXTENSION_PROVENANCE_SALT = 'veritas-browser-guard-v4.0.0-southern-college';
 const DESKTOP_ATTESTATION_DEMO_KEY = 'veritas-proctor-southern-college-mba-hmac-key-v1';
-const VALID_ADMIN_TABS = new Set(['builder', 'adjudicator', 'models', 'addons', 'seb', 'lti', 'forensics']);
+const VALID_ADMIN_TABS = new Set(['builder', 'adjudicator', 'models', 'addons', 'retention', 'seb', 'lti', 'forensics']);
 
 const FALLBACK_LLM_PROVIDERS = [
   {
@@ -338,6 +338,23 @@ export default function AdminConsole({ navigate }) {
   const [llmTesting, setLlmTesting] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState(null);
 
+  // Tab (v7.0): Privacy, FERPA & Media Retention Governance state
+  const [retentionLoading, setRetentionLoading] = useState(false);
+  const [retentionForm, setRetentionForm] = useState({
+    clearedRetentionDays: 30,
+    flaggedRetentionDays: 90,
+    autoHoldOnAppeal: true,
+    autoPurgeEnabled: true,
+    euAiActArt5Compliant: true,
+    emotionInferenceDisabled: true,
+  });
+  const [retentionSaving, setRetentionSaving] = useState(false);
+  const [retentionSaveMsg, setRetentionSaveMsg] = useState('');
+  const [retentionSaveErr, setRetentionSaveErr] = useState('');
+  const [retentionSweeping, setRetentionSweeping] = useState(false);
+  const [retentionSweepResult, setRetentionSweepResult] = useState(null);
+  const [retentionSweepErr, setRetentionSweepErr] = useState('');
+
   const loadExams = async () => {
     setLoadingExams(true);
     try {
@@ -426,12 +443,34 @@ export default function AdminConsole({ navigate }) {
     }
   };
 
+  const loadRetentionPolicy = async () => {
+    setRetentionLoading(true);
+    try {
+      const policy = await api.get('/api/admin/retention-policy');
+      if (policy && typeof policy === 'object') {
+        setRetentionForm({
+          clearedRetentionDays: Number(policy.clearedRetentionDays ?? 30),
+          flaggedRetentionDays: Number(policy.flaggedRetentionDays ?? 90),
+          autoHoldOnAppeal: Boolean(policy.autoHoldOnAppeal ?? true),
+          autoPurgeEnabled: Boolean(policy.autoPurgeEnabled ?? true),
+          euAiActArt5Compliant: Boolean(policy.euAiActArt5Compliant ?? true),
+          emotionInferenceDisabled: Boolean(policy.emotionInferenceDisabled ?? true),
+        });
+      }
+    } catch {
+      // keep institutional defaults gracefully
+    } finally {
+      setRetentionLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadExams();
     loadModelManifest();
     loadDownloadsInfo();
     loadSessionsList();
     loadLlmConfig();
+    loadRetentionPolicy();
     api
       .get('/api/lti/config')
       .then((cfg) => setLtiConfig(cfg))
@@ -992,6 +1031,54 @@ export default function AdminConsole({ navigate }) {
     }
   };
 
+  // v7.0 Privacy, FERPA & Retention Governance Handlers
+  const handleSaveRetentionPolicy = async (e) => {
+    e?.preventDefault?.();
+    setRetentionSaving(true);
+    setRetentionSaveMsg('');
+    setRetentionSaveErr('');
+    try {
+      const payload = {
+        clearedRetentionDays: Number(retentionForm.clearedRetentionDays),
+        flaggedRetentionDays: Number(retentionForm.flaggedRetentionDays),
+        autoHoldOnAppeal: Boolean(retentionForm.autoHoldOnAppeal),
+        autoPurgeEnabled: Boolean(retentionForm.autoPurgeEnabled),
+      };
+      const saved = await api.put('/api/admin/retention-policy', payload);
+      if (saved && typeof saved === 'object') {
+        setRetentionForm({
+          clearedRetentionDays: Number(saved.clearedRetentionDays ?? payload.clearedRetentionDays),
+          flaggedRetentionDays: Number(saved.flaggedRetentionDays ?? payload.flaggedRetentionDays),
+          autoHoldOnAppeal: Boolean(saved.autoHoldOnAppeal),
+          autoPurgeEnabled: Boolean(saved.autoPurgeEnabled),
+          euAiActArt5Compliant: Boolean(saved.euAiActArt5Compliant ?? true),
+          emotionInferenceDisabled: Boolean(saved.emotionInferenceDisabled ?? true),
+        });
+      }
+      setRetentionSaveMsg(
+        `Saved institutional FERPA retention policy (${saved?.clearedRetentionDays ?? payload.clearedRetentionDays}d cleared / ${saved?.flaggedRetentionDays ?? payload.flaggedRetentionDays}d flagged).`
+      );
+    } catch (err) {
+      setRetentionSaveErr(err?.message || 'Unable to save retention policy.');
+    } finally {
+      setRetentionSaving(false);
+    }
+  };
+
+  const handlePreviewRetentionSweep = async () => {
+    setRetentionSweeping(true);
+    setRetentionSweepErr('');
+    try {
+      const report = await api.post('/api/admin/retention-purge', { dryRun: true });
+      setRetentionSweepResult(report);
+    } catch (err) {
+      setRetentionSweepErr(err?.message || 'Unable to execute retention sweep dry run.');
+      setRetentionSweepResult(null);
+    } finally {
+      setRetentionSweeping(false);
+    }
+  };
+
   return (
     <div className="stack-lg">
       <section className="page-header">
@@ -1050,7 +1137,19 @@ export default function AdminConsole({ navigate }) {
         >
           <Package size={15} /> Downloadable Add-Ons
           <span className="badge badge--gold mono" style={{ padding: '1px 6px', fontSize: '0.66rem' }}>
-            v6.0
+            v7.0
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'retention'}
+          className={`tab-btn ${activeTab === 'retention' ? 'tab-btn--active' : ''}`}
+          onClick={() => setActiveTab('retention')}
+        >
+          <Lock size={15} /> Privacy, FERPA &amp; Retention
+          <span className="badge badge--clear mono" style={{ padding: '1px 6px', fontSize: '0.66rem' }}>
+            v7.0
           </span>
         </button>
         <button
@@ -1787,12 +1886,12 @@ export default function AdminConsole({ navigate }) {
               </div>
               <h2>VeritasProctor Downloadable Add-Ons &amp; Attestation Center</h2>
               <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '820px' }}>
-                Standard MBA assessments run 100% inside the browser with zero installs. For high-stakes comprehensive exams, distribute the signed <strong>Browser Guard MV3 Extension</strong> and <strong>Sentinel Desktop Secure Browser &amp; OS Agent (v6.0)</strong> directly from Southern College infrastructure — featuring an embedded 0.02 ms local decision model, Local LLM/RDP port scanner (<code>:11434</code>/<code>:1234</code>), focus-steal auditor, USB/HDMI hot-plug monitor, pre-flight kill-gate, strict origin allowlist, <code>setContentProtection</code>, and 53 stealth overlay/Cluely signatures.
+                Standard MBA assessments run 100% inside the browser with zero installs. For high-stakes comprehensive exams, distribute the signed <strong>Browser Guard MV3 Extension</strong> and <strong>Sentinel Desktop Secure Browser &amp; OS Agent (v7.0)</strong> directly from Southern College infrastructure — featuring a technique-based <code>WDA_EXCLUDEFROMCAPTURE</code> renamed-overlay scanner, active loopback HTTP local-LLM probes (<code>:11434</code>/<code>:1234</code>/<code>:8080</code>), <code>@electron/fuses</code> binary hardening, an embedded 0.02 ms local decision model, focus-steal auditor, USB/HDMI hot-plug monitor, pre-flight kill-gate, and 53 stealth overlay signatures.
               </p>
             </div>
             <div className="row-wrap" style={{ gap: '8px' }}>
               <span className="badge badge--clear mono">
-                v{downloadsInfo?.desktopAgent?.version || '6.0.0'} LIVE PKZIP
+                v{downloadsInfo?.desktopAgent?.version || '7.0.0'} LIVE PKZIP
               </span>
               <button
                 type="button"
@@ -1900,7 +1999,7 @@ export default function AdminConsole({ navigate }) {
               );
             })()}
 
-            {/* Card 2: Sentinel Desktop Secure Browser & OS Agent (v6.0) */}
+            {/* Card 2: Sentinel Desktop Secure Browser & OS Agent (v7.0) */}
             {(() => {
               const desk = downloadsInfo?.desktopAgent || {};
               const deskCaps =
@@ -1908,10 +2007,10 @@ export default function AdminConsole({ navigate }) {
                   ? desk.capabilities
                   : [
                       'Embedded Lightweight Local Decision Model (12→16→4 Float32 MLP + deterministic hard rules executing locally in 0.02 ms)',
-                      'Local LLM & Remote-Desktop TCP Port Scanner (Ollama :11434, LM Studio :1234, vLLM :8000, RDP :3389, VNC :5900)',
-                      'Active Foreground Window Focus-Steal Auditor & USB/HDMI Capture-Card Hot-Plug Monitor',
-                      'Pre-Flight Environment Kill-Gate & Strict Southern College Origin Allowlist',
-                      'Electron setContentProtection anti-screen-capture, 53 OS/Cluely overlay signatures, clipboard lock & HMAC-SHA256 attestations',
+                      'Technique-Based WDA_EXCLUDEFROMCAPTURE Renamed-Overlay Scanner (Windows 0x11 / macOS kCGWindowSharingState==0 — catches renamed stealth overlays)',
+                      'Active Loopback HTTP Local-LLM Probes (/api/tags & /v1/models on Ollama :11434, LM Studio :1234, llama.cpp :8080, Jan :1337, LocalAI :5000) + RDP/VNC port scan',
+                      'Active Foreground Window Focus-Steal Auditor, USB/HDMI Capture-Card Hot-Plug Monitor & Pre-Flight Kill-Gate',
+                      'Electron setContentProtection, strict origin allowlist, @electron/fuses binary hardening, 53 OS/Cluely overlay signatures & HMAC-SHA256 attestations',
                     ];
               const deskSteps =
                 Array.isArray(desk.installSteps) && desk.installSteps.length > 0
@@ -1934,7 +2033,7 @@ export default function AdminConsole({ navigate }) {
                       </h3>
                     </div>
                     <span className={`badge mono ${desk.available !== false ? 'badge--clear' : 'badge--elevated'}`}>
-                      v{desk.version || '6.0.0'}
+                      v{desk.version || '7.0.0'}
                     </span>
                   </div>
 
@@ -1948,18 +2047,18 @@ export default function AdminConsole({ navigate }) {
                     {(desk.supportedPlatforms || ['Windows 10/11', 'macOS 13+', 'Linux']).map((plat) => (
                       <span key={plat} className="v3-pill mono">{plat}</span>
                     ))}
-                    <span className="v3-pill v3-pill--worker mono">Local Decision Model</span>
-                    <span className="v3-pill v3-pill--gold mono">LLM/RDP Ports :11434/:1234</span>
+                    <span className="v3-pill v3-pill--worker mono">WDA_EXCLUDEFROMCAPTURE Scanner</span>
+                    <span className="v3-pill v3-pill--gold mono">HTTP LLM Probes :11434/:1234</span>
+                    <span className="v3-pill v3-pill--clear mono">@electron/fuses Hardened</span>
                     <span className="v3-pill mono">Focus-Steal Auditor</span>
                     <span className="v3-pill mono">USB/HDMI Hot-Plug</span>
-                    <span className="v3-pill v3-pill--clear mono">Pre-Flight Kill-Gate</span>
                     <span className="v3-pill mono">
                       <Lock size={10} /> Strict Origin Allowlist
                     </span>
                   </div>
 
                   <div className="stack-sm">
-                    <span className="form-label">Capabilities &amp; OS-Level Defense Matrix (v6.0)</span>
+                    <span className="form-label">Capabilities &amp; OS-Level Defense Matrix (v7.0)</span>
                     <ul className="addon-cap-list">
                       {deskCaps.map((cap, i) => (
                         <li key={i}>{cap}</li>
@@ -2169,6 +2268,323 @@ export default function AdminConsole({ navigate }) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB (v7.0): PRIVACY, FERPA & MEDIA RETENTION GOVERNANCE
+         ===================================================================== */}
+      {activeTab === 'retention' && (
+        <div className="stack-lg">
+          <div className="surface-panel surface-panel--accent-top row-between">
+            <div>
+              <div className="page-eyebrow">
+                v7.0 Institutional Privacy Engineering · FERPA, GDPR &amp; EU AI Act Governance
+              </div>
+              <h2>Privacy, FERPA &amp; Automated Media Retention Policy</h2>
+              <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '820px' }}>
+                Configure Southern College&apos;s institutional TTL lifecycle for recorded incident video clips, protect active student appeals with automatic FERPA legal holds, and preview retention sweeps safely in dry-run mode before purging expired recordings.
+              </p>
+            </div>
+            <div className="row-wrap" style={{ gap: '8px' }}>
+              <span
+                className={`badge mono ${
+                  retentionForm.autoPurgeEnabled ? 'badge--clear' : 'badge--elevated'
+                }`}
+              >
+                {retentionForm.autoPurgeEnabled ? 'TTL PURGE ARMED' : 'MANUAL PURGE ONLY'}
+              </span>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={loadRetentionPolicy}
+                disabled={retentionLoading}
+              >
+                <RefreshCw size={13} /> {retentionLoading ? 'Syncing...' : 'Reload Policy'}
+              </button>
+            </div>
+          </div>
+
+          {/* Read-Only Locked Emerald EU AI Act Art. 5(1)(f) Banner */}
+          <div className="eu-ai-lock-banner eu-ai-lock-banner--lg" role="region" aria-label="EU AI Act Article 5 Compliance Hard Lock">
+            <Lock size={20} color="var(--status-clear)" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div style={{ flex: 1 }}>
+              <div className="row-between" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                <strong className="text-sm" style={{ color: '#0f4c2f' }}>
+                  EU AI Act Article 5(1)(f) Hard Lock: Emotion &amp; Stress Inference Permanently Disabled
+                </strong>
+                <span className="badge badge--clear mono">READ-ONLY HARD LOCK · ENFORCED</span>
+              </div>
+              <p className="text-xs" style={{ color: '#1b5e3d', marginTop: '4px', lineHeight: 1.5 }}>
+                VeritasProctor strictly prohibits facial emotion recognition, micro-expression sentiment scoring, and psychological stress inference in educational settings. This safeguard is enforced cryptographically in the 32-feature Neuro-Symbolic TCN model, Tier 3 adjudicator, and database retention schema and cannot be overridden via admin configuration.
+              </p>
+            </div>
+          </div>
+
+          {/* Retention Policy Form */}
+          <form className="surface-panel surface-panel--gold-top retention-panel stack-md" onSubmit={handleSaveRetentionPolicy}>
+            <div className="row-between">
+              <div>
+                <h3 style={{ fontSize: '1.15rem' }}>Automated FERPA Media Retention Schedule</h3>
+                <p className="text-xs text-muted" style={{ marginTop: '2px' }}>
+                  Persisted in SQLite (<span className="mono">settings.retention_policy</span>). Every automated purge logs a hash-chained <span className="mono">retention_media_purged</span> audit record.
+                </p>
+              </div>
+              <span className="badge badge--navy mono">
+                {retentionForm.clearedRetentionDays}d Cleared · {retentionForm.flaggedRetentionDays}d Flagged
+              </span>
+            </div>
+
+            {retentionSaveMsg && (
+              <div className="callout callout--clear text-sm" role="status">
+                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                <span>{retentionSaveMsg}</span>
+              </div>
+            )}
+            {retentionSaveErr && (
+              <div className="callout callout--danger text-sm" role="alert">
+                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                <span>{retentionSaveErr}</span>
+              </div>
+            )}
+
+            <div className="grid-2">
+              <div className="form-group">
+                <label className="form-label" htmlFor="retention-cleared-days">
+                  Cleared Session Retention (days)
+                </label>
+                <input
+                  id="retention-cleared-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  className="input mono"
+                  value={retentionForm.clearedRetentionDays}
+                  onChange={(e) =>
+                    setRetentionForm((prev) => ({
+                      ...prev,
+                      clearedRetentionDays: e.target.value,
+                    }))
+                  }
+                  required
+                />
+                <span className="form-hint">
+                  Number of days before recorded clips for cleared / low-risk sessions become eligible for FERPA TTL purge (recommended: 30 days).
+                </span>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="retention-flagged-days">
+                  Flagged Session Retention (days)
+                </label>
+                <input
+                  id="retention-flagged-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  className="input mono"
+                  value={retentionForm.flaggedRetentionDays}
+                  onChange={(e) =>
+                    setRetentionForm((prev) => ({
+                      ...prev,
+                      flaggedRetentionDays: e.target.value,
+                    }))
+                  }
+                  required
+                />
+                <span className="form-hint">
+                  Retention window for flagged, high-risk, or terminated sessions awaiting accreditation audit (recommended: 90–180 days).
+                </span>
+              </div>
+            </div>
+
+            <div className="retention-toggles-grid">
+              <div className="retention-toggle-card">
+                <label className="checkbox-row" style={{ alignItems: 'flex-start' }}>
+                  <input
+                    type="checkbox"
+                    style={{ marginTop: '3px' }}
+                    checked={Boolean(retentionForm.autoHoldOnAppeal)}
+                    onChange={(e) =>
+                      setRetentionForm((prev) => ({
+                        ...prev,
+                        autoHoldOnAppeal: e.target.checked,
+                      }))
+                    }
+                  />
+                  <div>
+                    <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                      Auto-Hold on Student Appeal / Confirmed Violation
+                    </strong>
+                    <p className="text-xs text-muted" style={{ marginTop: '2px', lineHeight: 1.45 }}>
+                      Automatically protects video evidence from TTL expiration whenever a candidate files a due-process appeal or a confirmed academic integrity violation is recorded.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              <div className="retention-toggle-card">
+                <label className="checkbox-row" style={{ alignItems: 'flex-start' }}>
+                  <input
+                    type="checkbox"
+                    style={{ marginTop: '3px' }}
+                    checked={Boolean(retentionForm.autoPurgeEnabled)}
+                    onChange={(e) =>
+                      setRetentionForm((prev) => ({
+                        ...prev,
+                        autoPurgeEnabled: e.target.checked,
+                      }))
+                    }
+                  />
+                  <div>
+                    <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                      Automated TTL Purge Enabled
+                    </strong>
+                    <p className="text-xs text-muted" style={{ marginTop: '2px', lineHeight: 1.45 }}>
+                      Allows the background FERPA retention daemon to safely unlink expired unprotected recordings while preserving sessions under explicit or automatic Legal Hold.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div className="row-between" style={{ paddingTop: '8px', borderTop: '1px solid var(--border-hairline)', flexWrap: 'wrap', gap: '10px' }}>
+              <button
+                type="button"
+                className="btn btn--gold"
+                onClick={handlePreviewRetentionSweep}
+                disabled={retentionSweeping}
+              >
+                <Eye size={15} />{' '}
+                {retentionSweeping
+                  ? 'Evaluating Recorded Clips...'
+                  : 'Preview Retention Sweep (Dry Run)'}
+              </button>
+
+              <button type="submit" className="btn btn--primary" disabled={retentionSaving}>
+                <Save size={15} />{' '}
+                {retentionSaving ? 'Saving Policy...' : 'Save Retention Policy'}
+              </button>
+            </div>
+          </form>
+
+          {/* Dry-Run Retention Sweep Preview Results */}
+          {retentionSweepErr && (
+            <div className="callout callout--danger text-sm" role="alert">
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>{retentionSweepErr}</span>
+            </div>
+          )}
+
+          {retentionSweepResult && (
+            <section className="surface-panel stack-md" aria-label="Retention Sweep Dry-Run Preview Results">
+              <div className="row-between">
+                <div>
+                  <div className="page-eyebrow">
+                    Dry-Run Simulation · Zero Files Deleted
+                  </div>
+                  <h3 style={{ fontSize: '1.1rem' }}>Retention Sweep Audit Preview</h3>
+                </div>
+                <span className="badge badge--navy mono">
+                  Executed: {retentionSweepResult.executedAt ? new Date(retentionSweepResult.executedAt).toLocaleString() : 'Just now'}
+                </span>
+              </div>
+
+              <div className="kpi-strip">
+                <div className="kpi-card">
+                  <div className="kpi-label">Evaluated Clips</div>
+                  <div className="kpi-value">{retentionSweepResult.evaluatedClips ?? 0}</div>
+                  <div className="kpi-sub">Total recorded clips scanned</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Eligible to Purge</div>
+                  <div
+                    className="kpi-value"
+                    style={{
+                      color:
+                        (retentionSweepResult.eligibleForPurgeCount ?? 0) > 0
+                          ? 'var(--status-high)'
+                          : 'var(--status-clear)',
+                    }}
+                  >
+                    {retentionSweepResult.eligibleForPurgeCount ?? 0}
+                  </div>
+                  <div className="kpi-sub">Expired &amp; unprotected clips</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Legal-Hold Protected</div>
+                  <div className="kpi-value" style={{ color: 'var(--accent-gold-hover)' }}>
+                    {retentionSweepResult.protectedByLegalHoldCount ?? 0}
+                  </div>
+                  <div className="kpi-sub">Blocked by explicit or appeal hold</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Retained Within Window</div>
+                  <div className="kpi-value" style={{ color: 'var(--status-clear)' }}>
+                    {retentionSweepResult.retainedWithinWindowCount ?? 0}
+                  </div>
+                  <div className="kpi-sub">Active within TTL schedule</div>
+                </div>
+              </div>
+
+              {((retentionSweepResult.protectedClips?.length || 0) > 0 ||
+                (retentionSweepResult.eligibleClips?.length || 0) > 0) ? (
+                <div className="data-table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Clip &amp; Session</th>
+                        <th>Retention Tier</th>
+                        <th>Age / TTL</th>
+                        <th>Sweep Decision</th>
+                        <th>Governance Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[
+                        ...(retentionSweepResult.protectedClips || []).map((c) => ({ ...c, _decision: 'protected' })),
+                        ...(retentionSweepResult.eligibleClips || []).map((c) => ({ ...c, _decision: 'eligible' })),
+                      ].map((clip) => (
+                        <tr key={clip.clipId}>
+                          <td className="mono text-xs">
+                            <div style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>{clip.clipId}</div>
+                            <div className="text-muted">Session: {clip.sessionId}</div>
+                          </td>
+                          <td>
+                            <span className={`badge mono ${clip.retentionTier === 'flagged' ? 'badge--elevated' : 'badge--navy'}`}>
+                              {String(clip.retentionTier || 'cleared').toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="mono text-xs">
+                            {clip.ageDays}d / {clip.retentionDays}d
+                          </td>
+                          <td>
+                            <span
+                              className={`badge mono ${
+                                clip._decision === 'protected' ? 'badge--critical' : 'badge--high'
+                              }`}
+                            >
+                              {clip._decision === 'protected' ? 'LEGAL HOLD PROTECTED' : 'ELIGIBLE TO PURGE'}
+                            </span>
+                          </td>
+                          <td className="text-xs text-muted">
+                            {clip.protectionReason || 'Exceeded institutional TTL schedule without active Legal Hold.'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="callout callout--clear text-xs">
+                  <CheckCircle2 size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    All evaluated clips ({retentionSweepResult.evaluatedClips ?? 0}) are either within their active retention window or protected; zero clips are currently queued for immediate deletion.
+                  </span>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 

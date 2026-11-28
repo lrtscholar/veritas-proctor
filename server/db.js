@@ -103,6 +103,8 @@ function hydrateSession(row) {
     studentAppeal: safeJsonParse(row.student_appeal_json, null),
     behavioralTelemetry: safeJsonParse(row.behavioral_telemetry_json, null),
     rubricGrades: safeJsonParse(row.rubric_grades_json, {}),
+    legalHold: Boolean(row.legal_hold),
+    legalHoldReason: row.legal_hold_reason || null,
     startedAt: row.started_at || null,
     submittedAt: row.submitted_at || null,
     createdAt: row.created_at,
@@ -158,6 +160,20 @@ function hydrateMediaClip(row) {
     reason: row.reason || null,
     sha256Hash: row.sha256_hash,
     createdAt: row.created_at,
+  };
+}
+
+function hydrateMediaAccessLog(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    clipId: row.clip_id,
+    sessionId: row.session_id,
+    accessedBy: row.accessed_by,
+    accessorRole: row.accessor_role,
+    rangeHeader: row.range_header || null,
+    ipHash: row.ip_hash || null,
+    accessedAt: row.accessed_at,
   };
 }
 
@@ -332,6 +348,8 @@ function createSchema(db) {
       student_appeal_json TEXT,
       behavioral_telemetry_json TEXT,
       rubric_grades_json TEXT,
+      legal_hold INTEGER NOT NULL DEFAULT 0,
+      legal_hold_reason TEXT,
       started_at TEXT,
       submitted_at TEXT,
       created_at TEXT NOT NULL
@@ -386,6 +404,17 @@ function createSchema(db) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS media_access_logs (
+      id TEXT PRIMARY KEY,
+      clip_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      accessed_by TEXT NOT NULL,
+      accessor_role TEXT NOT NULL,
+      range_header TEXT,
+      ip_hash TEXT,
+      accessed_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS gradebook_adjustments (
       id TEXT PRIMARY KEY,
       exam_id TEXT NOT NULL,
@@ -398,7 +427,7 @@ function createSchema(db) {
     );
   `);
 
-  // Idempotent v3.0 / v4.0 / v5.0 column migrations for pre-existing veritas.db instances
+  // Idempotent v3.0 / v4.0 / v5.0 / v7.0 column migrations for pre-existing veritas.db instances
   ensureColumn(db, 'sessions', 'paused_at', 'TEXT');
   ensureColumn(db, 'sessions', 'accumulated_pause_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'sessions', 'break_count', 'INTEGER NOT NULL DEFAULT 0');
@@ -408,6 +437,8 @@ function createSchema(db) {
   ensureColumn(db, 'sessions', 'student_appeal_json', 'TEXT');
   ensureColumn(db, 'sessions', 'behavioral_telemetry_json', 'TEXT');
   ensureColumn(db, 'sessions', 'rubric_grades_json', 'TEXT');
+  ensureColumn(db, 'sessions', 'legal_hold', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'sessions', 'legal_hold_reason', 'TEXT');
 
   ensureColumn(db, 'events', 'seq_num', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'events', 'prev_hash', 'TEXT');
@@ -425,6 +456,9 @@ function createSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_chat_session_id ON chat_messages(session_id);
     CREATE INDEX IF NOT EXISTS idx_media_clips_session_id ON media_clips(session_id);
     CREATE INDEX IF NOT EXISTS idx_media_clips_event_id ON media_clips(event_id);
+    CREATE INDEX IF NOT EXISTS idx_media_access_logs_session_id ON media_access_logs(session_id);
+    CREATE INDEX IF NOT EXISTS idx_media_access_logs_clip_id ON media_access_logs(clip_id);
+    CREATE INDEX IF NOT EXISTS idx_media_access_logs_accessed_at ON media_access_logs(accessed_at);
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_exam_id ON gradebook_adjustments(exam_id);
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_session_id ON gradebook_adjustments(session_id);
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_type ON gradebook_adjustments(adjustment_type);
@@ -780,6 +814,8 @@ export function createSession({
   studentAppeal = null,
   behavioralTelemetry = null,
   rubricGrades = {},
+  legalHold = false,
+  legalHoldReason = null,
   startedAt = null,
   submittedAt = null,
   createdAt = new Date().toISOString(),
@@ -801,8 +837,9 @@ export function createSession({
       paused_at, accumulated_pause_ms, break_count,
       active_lease_token, active_client_fingerprint, shuffle_seed,
       student_appeal_json, behavioral_telemetry_json, rubric_grades_json,
+      legal_hold, legal_hold_reason,
       started_at, submitted_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     sessionId,
     examId,
@@ -833,6 +870,8 @@ export function createSession({
     studentAppeal ? JSON.stringify(studentAppeal) : null,
     behavioralTelemetry ? JSON.stringify(behavioralTelemetry) : null,
     rubricGrades && Object.keys(rubricGrades).length > 0 ? JSON.stringify(rubricGrades) : null,
+    legalHold ? 1 : 0,
+    legalHoldReason || null,
     startedAt,
     submittedAt,
     createdAt
@@ -991,6 +1030,12 @@ export function updateSession(id, patch) {
       patch.rubricGrades !== undefined
         ? patch.rubricGrades
         : existing.rubricGrades,
+    legalHold:
+      patch.legalHold !== undefined ? Boolean(patch.legalHold) : existing.legalHold,
+    legalHoldReason:
+      patch.legalHoldReason !== undefined
+        ? patch.legalHoldReason
+        : existing.legalHoldReason,
     startedAt: patch.startedAt !== undefined ? patch.startedAt : existing.startedAt,
     submittedAt:
       patch.submittedAt !== undefined ? patch.submittedAt : existing.submittedAt,
@@ -1007,6 +1052,7 @@ export function updateSession(id, patch) {
          paused_at = ?, accumulated_pause_ms = ?, break_count = ?,
          active_lease_token = ?, active_client_fingerprint = ?, shuffle_seed = ?,
          student_appeal_json = ?, behavioral_telemetry_json = ?, rubric_grades_json = ?,
+         legal_hold = ?, legal_hold_reason = ?,
          started_at = ?, submitted_at = ?
      WHERE id = ?`
   ).run(
@@ -1037,6 +1083,8 @@ export function updateSession(id, patch) {
     merged.rubricGrades && Object.keys(merged.rubricGrades).length > 0
       ? JSON.stringify(merged.rubricGrades)
       : null,
+    merged.legalHold ? 1 : 0,
+    merged.legalHoldReason || null,
     merged.startedAt,
     merged.submittedAt,
     id
@@ -1432,6 +1480,64 @@ export function getMediaClipCountsBySession() {
   return map;
 }
 
+export function listAllMediaClips() {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM media_clips ORDER BY created_at ASC, rowid ASC')
+    .all()
+    .map(hydrateMediaClip);
+}
+
+export function deleteMediaClip(clipId) {
+  if (!clipId) return false;
+  const db = getDb();
+  const res = db
+    .prepare('DELETE FROM media_clips WHERE id = ?')
+    .run(String(clipId));
+  return Number(res?.changes || 0) > 0;
+}
+
+export function createMediaAccessLog({
+  id,
+  clipId,
+  sessionId,
+  accessedBy = 'Proctor Reviewer',
+  accessorRole = 'proctor',
+  rangeHeader = null,
+  ipHash = null,
+  accessedAt = new Date().toISOString(),
+}) {
+  const db = getDb();
+  const logId = id || generateId('mal');
+  db.prepare(
+    `INSERT INTO media_access_logs (
+      id, clip_id, session_id, accessed_by, accessor_role, range_header, ip_hash, accessed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    logId,
+    String(clipId),
+    String(sessionId),
+    String(accessedBy || 'Proctor Reviewer'),
+    String(accessorRole || 'proctor'),
+    rangeHeader ? String(rangeHeader) : null,
+    ipHash ? String(ipHash) : null,
+    accessedAt
+  );
+  return hydrateMediaAccessLog(
+    db.prepare('SELECT * FROM media_access_logs WHERE id = ?').get(logId)
+  );
+}
+
+export function listMediaAccessLogs(sessionId) {
+  const db = getDb();
+  return db
+    .prepare(
+      'SELECT * FROM media_access_logs WHERE session_id = ? ORDER BY accessed_at DESC, rowid DESC'
+    )
+    .all(String(sessionId))
+    .map(hydrateMediaAccessLog);
+}
+
 /* ========================= GRADEBOOK ADJUSTMENTS ========================= */
 
 export function createGradebookAdjustment({
@@ -1517,10 +1623,68 @@ function standardDeviation(values) {
   return Number(Math.sqrt(variance).toFixed(2));
 }
 
+function populationVariance(values) {
+  if (!values || values.length < 2) return 0;
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  return values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length;
+}
+
+function pearsonCorrelation(xs, ys) {
+  const n = Math.min(xs.length, ys.length);
+  if (n < 2) return null;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < n; i += 1) {
+    sumX += xs[i];
+    sumY += ys[i];
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+  let cov = 0;
+  let varX = 0;
+  let varY = 0;
+  for (let i = 0; i < n; i += 1) {
+    const dx = xs[i] - meanX;
+    const dy = ys[i] - meanY;
+    cov += dx * dy;
+    varX += dx * dx;
+    varY += dy * dy;
+  }
+  if (varX <= 1e-12 || varY <= 1e-12) {
+    return 0;
+  }
+  const r = cov / Math.sqrt(varX * varY);
+  return Number(Math.max(-1, Math.min(1, r)).toFixed(3));
+}
+
+function computeCronbachAlpha(itemColumns) {
+  const k = itemColumns.length;
+  if (k < 2) return null;
+  const n = itemColumns[0]?.length || 0;
+  if (n < 2) return null;
+
+  const totals = new Array(n).fill(0);
+  let sumItemVar = 0;
+  for (let col = 0; col < k; col += 1) {
+    const scores = itemColumns[col];
+    sumItemVar += populationVariance(scores);
+    for (let i = 0; i < n; i += 1) {
+      totals[i] += scores[i];
+    }
+  }
+  const totalVar = populationVariance(totals);
+  if (totalVar <= 1e-12) return null;
+
+  const rawAlpha = (k / (k - 1)) * (1 - sumItemVar / totalVar);
+  return Number(Math.max(-1, Math.min(1, rawAlpha)).toFixed(3));
+}
+
 /**
- * Computes ExamSoft-parity psychometric item analysis for an exam:
- * difficulty index (p-value), discrimination index (upper vs. lower group / point-biserial),
- * distractor option distribution, median dwell timing, and KR-20 reliability.
+ * Computes ExamSoft-parity & v7.0 institutional psychometric item analysis for an exam:
+ * difficulty index (p-value), discrimination index (upper vs. lower group),
+ * true Cronbach's Alpha (supporting binary MCQs + partial-credit spreadsheet/essay items),
+ * corrected point-biserial correlation (r_pb), alpha-if-deleted, non-functioning distractors,
+ * distractor efficiency %, distractor option distribution, median dwell timing, and KR-20 reliability.
  */
 export function getExamPsychometrics(examId) {
   const exam = getExamById(examId);
@@ -1531,36 +1695,112 @@ export function getExamPsychometrics(examId) {
     (s) => s.status === 'submitted' || Object.keys(s.answers || {}).length > 0
   );
 
-  // Score each session consistently
+  const allHaveMaxPoints =
+    exam.questions.length > 0 && exam.questions.every((q) => Number(q?.maxPoints) > 0);
+
+  // Score each session consistently across MCQ, spreadsheet, and rubric-graded essay items
   const scoredRecords = gradedSessions.map((s) => {
-    let correct = 0;
+    const mergedRubricGrades = {
+      ...(s.onboarding?.rubricGrades || {}),
+      ...(s.rubricGrades || {}),
+    };
+    const grading = gradeExamSession({
+      exam,
+      answers: s.answers || {},
+      questionTimings: s.questionTimings || {},
+      rubricGrades: mergedRubricGrades,
+    });
+    const breakdownById = new Map(
+      grading.questionBreakdown.map((item) => [item.questionId, item])
+    );
+
+    let binaryCorrect = 0;
+    let totalWeightedScore = 0;
     const itemCorrectness = {};
+    const itemFraction = {};
+    const itemScore = {};
+
     for (const q of exam.questions) {
-      const selected = s.answers?.[q.id];
-      const isRight = selected !== undefined && Number(selected) === Number(q.correctIndex);
-      if (isRight) correct += 1;
-      itemCorrectness[q.id] = isRight ? 1 : 0;
+      const qType = String(q?.type || 'mcq').toLowerCase();
+      const weight = allHaveMaxPoints ? Number(q.maxPoints) : 1;
+      const b = breakdownById.get(q.id);
+
+      if (qType === 'spreadsheet') {
+        const frac = Number(b?.fractionCorrect ?? 0);
+        const isRight = Boolean(b?.isCorrect);
+        if (isRight) binaryCorrect += 1;
+        itemCorrectness[q.id] = isRight ? 1 : 0;
+        itemFraction[q.id] = frac;
+        itemScore[q.id] = frac * weight;
+        totalWeightedScore += frac * weight;
+      } else if (qType === 'essay') {
+        if (b && !b.pendingManualReview && b.maxPoints > 0 && b.earnedPoints !== null) {
+          const frac = Math.max(0, Math.min(1, Number(b.earnedPoints) / Number(b.maxPoints)));
+          const isRight = Boolean(b.isCorrect);
+          if (isRight) binaryCorrect += 1;
+          itemCorrectness[q.id] = isRight ? 1 : 0;
+          itemFraction[q.id] = frac;
+          itemScore[q.id] = frac * weight;
+          totalWeightedScore += frac * weight;
+        } else {
+          itemCorrectness[q.id] = 0;
+          itemFraction[q.id] = null;
+          itemScore[q.id] = null;
+        }
+      } else {
+        const selected = s.answers?.[q.id];
+        const isRight = selected !== undefined && Number(selected) === Number(q.correctIndex);
+        if (isRight) binaryCorrect += 1;
+        itemCorrectness[q.id] = isRight ? 1 : 0;
+        itemFraction[q.id] = isRight ? 1 : 0;
+        itemScore[q.id] = isRight ? weight : 0;
+        totalWeightedScore += isRight ? weight : 0;
+      }
     }
+
     const pct =
       s.scorePercent !== null && s.scorePercent !== undefined
         ? s.scorePercent
-        : exam.questions.length
-        ? Number(((correct / exam.questions.length) * 100).toFixed(1))
-        : 0;
+        : grading.scorePercent;
     const durationSec =
       s.startedAt && s.submittedAt
         ? Math.max(1, Math.round((new Date(s.submittedAt) - new Date(s.startedAt)) / 1000))
         : null;
     return {
       session: s,
-      totalCorrect: correct,
+      totalCorrect: binaryCorrect,
+      totalWeightedScore,
       scorePercent: pct,
       itemCorrectness,
+      itemFraction,
+      itemScore,
       durationSec,
     };
   });
 
-  const sortedByScore = [...scoredRecords].sort((a, b) => b.totalCorrect - a.totalCorrect);
+  // Build general partial-credit Cronbach's Alpha item-score columns for all graded items
+  const includedQuestionIds = exam.questions
+    .filter((q) => scoredRecords.some((r) => r.itemScore[q.id] !== null))
+    .map((q) => q.id);
+  const includedColIndexById = new Map(
+    includedQuestionIds.map((qid, colIdx) => [qid, colIdx])
+  );
+  const includedColumns = includedQuestionIds.map((qid) =>
+    scoredRecords.map((r) => (r.itemScore[qid] !== null ? r.itemScore[qid] : 0))
+  );
+  const includedTotals = scoredRecords.map((_, recIdx) => {
+    let sum = 0;
+    for (let col = 0; col < includedColumns.length; col += 1) {
+      sum += includedColumns[col][recIdx];
+    }
+    return sum;
+  });
+
+  const cronbachAlpha = computeCronbachAlpha(includedColumns);
+
+  const sortedByScore = [...scoredRecords].sort(
+    (a, b) => b.totalWeightedScore - a.totalWeightedScore || b.totalCorrect - a.totalCorrect
+  );
   const groupSize = Math.max(1, Math.ceil(sortedByScore.length * 0.35));
   const upperGroup = sortedByScore.slice(0, groupSize);
   const lowerGroup = sortedByScore.slice(-groupSize);
@@ -1569,10 +1809,23 @@ export function getExamPsychometrics(examId) {
   let sumPq = 0;
 
   const items = exam.questions.map((q, idx) => {
+    const qType = String(q?.type || 'mcq').toLowerCase();
     const attempts = scoredRecords.filter((r) => r.session.answers?.[q.id] !== undefined);
     const attemptCount = attempts.length;
     const correctCount = attempts.filter((r) => r.itemCorrectness[q.id] === 1).length;
-    const pValue = attemptCount > 0 ? Number((correctCount / attemptCount).toFixed(2)) : null;
+
+    let pValue = null;
+    if (qType === 'mcq') {
+      pValue = attemptCount > 0 ? Number((correctCount / attemptCount).toFixed(2)) : null;
+    } else {
+      const gradedAttempts = attempts.filter((r) => r.itemFraction[q.id] !== null);
+      if (gradedAttempts.length > 0) {
+        const meanFrac =
+          gradedAttempts.reduce((sum, r) => sum + Number(r.itemFraction[q.id] || 0), 0) /
+          gradedAttempts.length;
+        pValue = Number(meanFrac.toFixed(2));
+      }
+    }
 
     if (pValue !== null) {
       sumPq += pValue * (1 - pValue);
@@ -1582,10 +1835,36 @@ export function getExamPsychometrics(examId) {
     let discriminationIndex = null;
     if (sortedByScore.length >= 2) {
       const pUpper =
-        upperGroup.reduce((sum, r) => sum + r.itemCorrectness[q.id], 0) / upperGroup.length;
+        upperGroup.reduce((sum, r) => sum + Number(r.itemFraction[q.id] ?? 0), 0) /
+        upperGroup.length;
       const pLower =
-        lowerGroup.reduce((sum, r) => sum + r.itemCorrectness[q.id], 0) / lowerGroup.length;
+        lowerGroup.reduce((sum, r) => sum + Number(r.itemFraction[q.id] ?? 0), 0) /
+        lowerGroup.length;
       discriminationIndex = Number((pUpper - pLower).toFixed(2));
+    }
+
+    // Corrected point-biserial correlation r_pb (item score vs total exam score minus item)
+    const colIdx = includedColIndexById.get(q.id);
+    let pointBiserial = null;
+    if (
+      colIdx !== undefined &&
+      includedColumns.length >= 2 &&
+      scoredRecords.length >= 2
+    ) {
+      const xs = includedColumns[colIdx];
+      const ys = scoredRecords.map((_, recIdx) => includedTotals[recIdx] - xs[recIdx]);
+      pointBiserial = pearsonCorrelation(xs, ys);
+    }
+
+    // Cronbach's Alpha if this question were dropped
+    let alphaIfDeleted = null;
+    if (
+      colIdx !== undefined &&
+      includedColumns.length >= 3 &&
+      scoredRecords.length >= 2
+    ) {
+      const remainingColumns = includedColumns.filter((_, idxCol) => idxCol !== colIdx);
+      alphaIfDeleted = computeCronbachAlpha(remainingColumns);
     }
 
     const optionDistribution = (q.options || []).map((optText, optIdx) => {
@@ -1603,6 +1882,18 @@ export function getExamPsychometrics(examId) {
         isCorrect: optIdx === Number(q.correctIndex),
       };
     });
+
+    // Distractor analysis: non-functioning distractors (< 5% selected when attempts >= 3) & efficiency %
+    const distractors = optionDistribution.filter((o) => !o.isCorrect);
+    const nonFunctioningDistractors =
+      distractors.length > 0 && attemptCount >= 3
+        ? distractors.filter((o) => o.percent < 5).map((o) => o.label)
+        : [];
+    const functioningDistractorCount = distractors.filter((o) => o.percent >= 5).length;
+    const distractorEfficiencyPct =
+      distractors.length > 0 && attemptCount > 0
+        ? Number(((functioningDistractorCount / distractors.length) * 100).toFixed(1))
+        : null;
 
     const timings = scoredRecords
       .map((r) => Number(r.session.questionTimings?.[q.id]))
@@ -1623,7 +1914,11 @@ export function getExamPsychometrics(examId) {
         psychometricQuality = 'Too Difficult';
       } else if (discriminationIndex !== null && discriminationIndex < 0) {
         psychometricQuality = 'Review Key / Distractors';
-      } else if (pValue >= 0.35 && pValue <= 0.85 && (discriminationIndex === null || discriminationIndex >= 0.2)) {
+      } else if (
+        pValue >= 0.35 &&
+        pValue <= 0.85 &&
+        (discriminationIndex === null || discriminationIndex >= 0.2)
+      ) {
         psychometricQuality = 'Excellent';
       } else {
         psychometricQuality = 'Good';
@@ -1633,6 +1928,7 @@ export function getExamPsychometrics(examId) {
     return {
       questionId: q.id,
       index: idx + 1,
+      type: qType,
       topic: q.topic || 'MBA Core Concept',
       difficultyTag: q.difficulty || 'medium',
       stemPreview: String(q.stem || '').slice(0, 110),
@@ -1641,6 +1937,10 @@ export function getExamPsychometrics(examId) {
       correctCount,
       pValue,
       discriminationIndex,
+      pointBiserial,
+      alphaIfDeleted,
+      nonFunctioningDistractors,
+      distractorEfficiencyPct,
       optionDistribution,
       medianTimeMs,
       meanTimeMs,
@@ -1695,6 +1995,7 @@ export function getExamPsychometrics(examId) {
       medianScore: median(scores),
       stdDevScore: standardDeviation(scores),
       kr20Reliability,
+      cronbachAlpha,
       averageTrustScore: trustScores.length
         ? Number((trustScores.reduce((a, b) => a + b, 0) / trustScores.length).toFixed(1))
         : null,

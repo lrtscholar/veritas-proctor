@@ -415,7 +415,7 @@ export function createDownloadsRouter(wsHub) {
       desktopAgent: {
         id: 'veritas-sentinel-desktop',
         name: 'VeritasProctor Sentinel Secure Browser & OS Agent',
-        version: '6.0.0',
+        version: '7.0.0',
         downloadUrl: '/api/downloads/desktop-agent.zip',
         filename: 'veritas-proctor-sentinel-desktop.zip',
         available: deskStats.available,
@@ -424,11 +424,10 @@ export function createDownloadsRouter(wsHub) {
         supportedPlatforms: ['Windows 10/11', 'macOS 13+', 'Linux'],
         capabilities: [
           'Embedded Lightweight Local AI + Deterministic Decision Engine (12→16→4 Float32 MLP + hard rules running natively in 0.02 ms)',
-          'Electron setContentProtection OS-level anti-screen-capture & strict Southern College origin allowlist',
-          '53 OS process & stealth AI overlay signatures (Cluely, Interview Coder, Parakeet, OBS, TeamViewer, AnyDesk, RustDesk, Discord, VMware/VirtualBox)',
-          'Local AI / LLM & remote-desktop TCP port scanner (Ollama :11434, LM Studio :1234, vLLM :8000, VNC :5900, RDP :3389, SOCKS/MITM proxies)',
-          'Active foreground window focus-steal auditor, USB/HDMI capture-card hot-plug delta detector & Pre-Flight Environment Kill-Gate',
-          'Low-level shortcut interceptor (PrintScreen, F12, Cmd+Shift+3/4/5, Alt+F4), clipboard wipe & HMAC-SHA256 signed attestations',
+          'Technique-Based Capture-Excluded Overlay Scanner (Windows WDA_EXCLUDEFROMCAPTURE 0x11, macOS kCGWindowSharingState==0, click-through topmost windows — catches renamed RuntimeBroker/Cluely overlays)',
+          'Active Loopback HTTP Local-LLM Prober (/api/tags & /v1/models on Ollama :11434, LM Studio :1234, llama.cpp :8080, Jan :1337, LocalAI :5000) + 13-port TCP scanner (VNC/RDP/proxies)',
+          '53 OS process & stealth AI overlay signatures, active foreground focus-steal auditor, USB/HDMI capture-card hot-plug detector & Pre-Flight Kill-Gate',
+          'Electron setContentProtection, strict origin allowlist, @electron/fuses binary hardening (RunAsNode=false, ASAR integrity), startup anti-debug flags & HMAC-SHA256 signed attestations',
         ],
         privacyGuarantee:
           'Runs strictly on demand for the duration of your examination with zero persistent background daemon, zero filesystem inspection, and process-name signature matching only.',

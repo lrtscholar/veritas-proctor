@@ -10,8 +10,10 @@ import {
   createMediaClip,
   listMediaClips,
   getMediaClipById,
+  createMediaAccessLog,
+  listMediaAccessLogs,
 } from '../db.js';
-import { generateId } from '../services/crypto.js';
+import { generateId, verifyToken, sha256Hex } from '../services/crypto.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -192,6 +194,72 @@ function parseSingleByteRange(rangeHeader, totalSize) {
   }
 
   return { hasRange: true, valid: true, start, end };
+}
+
+function resolveFerpaMediaAccessor(req) {
+  let accessedBy = null;
+  let accessorRole = null;
+
+  const authHeader = req.get('authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (bearerMatch) {
+    const decoded = verifyToken(bearerMatch[1].trim());
+    if (decoded) {
+      accessedBy = decoded.name || decoded.email || decoded.sub || null;
+      accessorRole = decoded.role ? String(decoded.role).trim().toLowerCase() : null;
+    }
+  }
+
+  const headerActor = req.get('x-veritas-actor');
+  if (!accessedBy && headerActor && headerActor.trim()) {
+    accessedBy = headerActor.trim();
+  }
+  const queryActor = req.query?.actor ? String(req.query.actor).trim() : '';
+  if (!accessedBy && queryActor) {
+    accessedBy = queryActor;
+  }
+
+  const headerRole = req.get('x-veritas-role');
+  if (!accessorRole && headerRole && headerRole.trim()) {
+    accessorRole = headerRole.trim().toLowerCase();
+  }
+  const queryRole = req.query?.role ? String(req.query.role).trim().toLowerCase() : '';
+  if (!accessorRole && queryRole) {
+    accessorRole = queryRole;
+  }
+
+  if (!accessedBy) {
+    accessedBy = 'Proctor Reviewer';
+  }
+  if (!accessorRole) {
+    accessorRole = 'proctor';
+  }
+
+  const rawIp =
+    req.ip ||
+    req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    'unknown';
+  const ipHash = sha256Hex(`veritas-ferpa-ip:${rawIp}`);
+
+  return { accessedBy, accessorRole, ipHash };
+}
+
+function recordFerpaPlaybackAccess(clip, req, rangeHeader = null) {
+  try {
+    const { accessedBy, accessorRole, ipHash } = resolveFerpaMediaAccessor(req);
+    createMediaAccessLog({
+      clipId: clip.id,
+      sessionId: clip.sessionId,
+      accessedBy,
+      accessorRole,
+      rangeHeader: rangeHeader || null,
+      ipHash,
+      accessedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Never fail video playback if FERPA audit write encounters an unexpected transient error
+  }
 }
 
 export function createMediaRouter(wsHub) {
@@ -382,11 +450,15 @@ export function createMediaRouter(wsHub) {
     const totalDurationSec = Number(
       clips.reduce((sum, c) => sum + Number(c.durationSec || 0), 0).toFixed(2)
     );
+    const accessLogs = listMediaAccessLogs(session.id);
 
     return res.json({
       sessionId: session.id,
+      legalHold: Boolean(session.legalHold),
+      legalHoldReason: session.legalHoldReason || null,
       clips,
       snapshots,
+      accessLogs,
       totalSizeBytes,
       totalDurationSec,
     });
@@ -450,6 +522,8 @@ export function createMediaRouter(wsHub) {
         return res.end();
       }
 
+      recordFerpaPlaybackAccess(clip, req, req.headers.range || null);
+
       const stream = fs.createReadStream(safePath, { start, end });
       stream.on('error', () => {
         if (!res.headersSent) {
@@ -467,6 +541,8 @@ export function createMediaRouter(wsHub) {
     if (req.method === 'HEAD') {
       return res.end();
     }
+
+    recordFerpaPlaybackAccess(clip, req, null);
 
     const stream = fs.createReadStream(safePath);
     stream.on('error', () => {

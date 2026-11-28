@@ -4018,6 +4018,357 @@ button {
   display: block;
 }
 
+/* ==========================================================================
+   v7.0 Research-Paper & ExamSoft-Superseding Institutional UI Styles
+   ========================================================================== */
+
+/* ---------- 1. ExamSoft-Loved Question Vignette Highlighter ---------- */
+.stem-highlighter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+mark.stem-highlight,
+.stem-highlight {
+  background: #f6e2a8;
+  color: var(--ink-primary);
+  padding: 1px 3px;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* ---------- 2. GDPR Art. 22 Symbolic Rule Trace & EU AI Act Art. 5 Lock ---------- */
+.gdpr-trace-callout {
+  margin-top: var(--space-3);
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--accent-navy);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gdpr-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gdpr-rule-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.72rem;
+}
+
+.gdpr-rule-id {
+  font-weight: 700;
+  color: var(--accent-navy);
+  letter-spacing: 0.02em;
+}
+
+.gdpr-rule-conf {
+  font-weight: 700;
+  color: var(--status-high);
+  background: var(--status-high-wash);
+  border: 1px solid var(--status-high-border);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
+  font-size: 0.67rem;
+}
+
+.gdpr-rule-literals {
+  color: var(--ink-muted);
+  font-size: 0.69rem;
+  word-break: break-word;
+}
+
+.gdpr-compliance-card {
+  border-top: 3px solid var(--status-clear);
+}
+
+.recovery-import-card {
+  border-top: 3px solid var(--accent-gold);
+}
+
+.eu-ai-lock-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--status-clear-wash);
+  border: 1px solid var(--status-clear-border);
+  border-left: 4px solid var(--status-clear);
+}
+
+.eu-ai-lock-banner--lg {
+  padding: 14px 16px;
+}
+
+/* ---------- 3. ExamSoft-Style MBA Competency Strengths & Growth Opportunities ---------- */
+.strengths-report-card {
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-top: 3px solid var(--accent-gold);
+  box-shadow: var(--shadow-xs);
+}
+
+.strengths-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.strengths-summary-pill {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.strengths-summary-pill strong {
+  font-size: 1.25rem;
+  color: var(--ink-primary);
+}
+
+.strengths-summary-pill--strength {
+  border-left: 3px solid var(--status-clear);
+  background: var(--status-clear-wash);
+}
+
+.strengths-summary-pill--strength strong {
+  color: var(--status-clear);
+}
+
+.strengths-summary-pill--proficient {
+  border-left: 3px solid var(--accent-gold);
+  background: var(--accent-gold-wash);
+}
+
+.strengths-summary-pill--proficient strong {
+  color: var(--accent-gold-hover);
+}
+
+.strengths-summary-pill--opportunity {
+  border-left: 3px solid var(--status-high);
+  background: var(--status-high-wash);
+}
+
+.strengths-summary-pill--opportunity strong {
+  color: var(--status-high);
+}
+
+.competency-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.competency-row {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.competency-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.competency-bar-track {
+  position: relative;
+  height: 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  overflow: visible;
+}
+
+.competency-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition: width 260ms var(--ease-standard);
+}
+
+.competency-cohort-marker {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2.5px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--accent-navy);
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.study-rec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.study-rec-item {
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-gold);
+  background: var(--bg-subtle);
+}
+
+.study-rec-item--high {
+  border-left-color: var(--status-high);
+  background: #fdf8f8;
+}
+
+.study-rec-item--low {
+  border-left-color: var(--status-clear);
+  background: #f5fbf7;
+}
+
+/* ---------- 4. FERPA Legal Hold Lock Bar & Playback Access Audit Log ---------- */
+.legal-hold-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+}
+
+.legal-hold-bar--standard {
+  background: var(--bg-subtle);
+  border-left: 4px solid var(--status-clear);
+}
+
+.legal-hold-bar--active {
+  background: var(--status-critical-wash);
+  border-color: var(--status-critical-border);
+  border-left: 4px solid var(--status-critical);
+}
+
+.legal-hold-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.legal-hold-pill--standard {
+  background: var(--status-clear-wash);
+  color: var(--status-clear);
+  border: 1px solid var(--status-clear-border);
+}
+
+.legal-hold-pill--active {
+  background: var(--status-critical);
+  color: #ffffff;
+  border: 1px solid #6e1212;
+}
+
+.ferpa-access-section {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ferpa-log-table th,
+.ferpa-log-table td {
+  padding: 8px 11px;
+  font-size: 0.78rem;
+}
+
+/* ---------- 5. ExamSoft-Superseding Psychometrics Columns & Alpha-if-Deleted ---------- */
+.kpi-strip--5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.kpi-card--highlight {
+  border-top: 3px solid var(--accent-gold);
+}
+
+.psycho-table th,
+.psycho-table td {
+  padding: 9px 10px;
+  vertical-align: top;
+}
+
+.psycho-row--alpha-warn {
+  background: #fffaf1;
+}
+
+.psycho-row--alpha-warn:hover {
+  background: #fdf2df !important;
+}
+
+.psycho-alpha-flag {
+  border: 1px solid var(--status-elevated-border);
+  font-weight: 700;
+}
+
+.nfd-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--status-elevated);
+  background: var(--status-elevated-wash);
+  border: 1px solid var(--status-elevated-border);
+}
+
+/* ---------- 6. Privacy, FERPA & Retention Governance Panel ---------- */
+.retention-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.retention-toggle-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  transition: border-color var(--transition-fast);
+}
+
+.retention-toggle-card:hover {
+  border-color: var(--border-strong);
+}
+
 /* ---------- Responsive Breakpoints ---------- */
 @media (max-width: 1080px) {
   .pillars-strip {
@@ -4036,6 +4387,9 @@ button {
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .kpi-strip--5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .pathway-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4046,7 +4400,8 @@ button {
   .grid-2,
   .disposition-appeal-grid,
   .gb-workbench-grid,
-  .forensic-media-grid {
+  .forensic-media-grid,
+  .retention-toggles-grid {
     grid-template-columns: 1fr;
   }
   .behavioral-kpi-strip,
@@ -4083,8 +4438,12 @@ button {
   }
   .fleet-grid,
   .pathway-grid,
-  .forensic-snapshot-grid {
+  .forensic-snapshot-grid,
+  .strengths-summary-strip {
     grid-template-columns: 1fr;
+  }
+  .kpi-strip--5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .exam-list {
     grid-template-columns: 1fr;
@@ -4152,6 +4511,7 @@ button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .kpi-strip,
+  .kpi-strip--5,
   .behavioral-kpi-strip,
   .authorship-forensics-strip,
   .llm-provider-grid,

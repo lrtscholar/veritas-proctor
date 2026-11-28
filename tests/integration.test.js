@@ -45,8 +45,14 @@
  *  11. v6.0 Upper-Body / Arms Pose Visibility (`BodyPartVisibilityTracker`) & Rolling-Buffer
  *      `ExamVideoRecorder`, Hardened Native Secure Browser v6.0 (`classifyListeningPorts`,
  *      `classifyForegroundWindow`, `detectHardwareDelta`, `DesktopLocalDecisionEngine`,
- *      v6 Attestation & `desktop-agent.zip`), 10-Model Manifest + Recorded Clips + HTTP 206/416
+ *      v6 Attestation & `desktop-agent.zip`), 11-Model Manifest + Recorded Clips + HTTP 206/416
  *      Range Streaming + Real-Time Snapshot WS Hydration, and Institutional MBA Gradebook Suite.
+ *  12. v7.0 Neuro-Symbolic 32-Feature TCN ONNX (`integrity_temporal_tcn_v7.onnx`), Özseven
+ *      Guardrails (`R1..R7`), GDPR Art. 22 / EU AI Act Art. 5 Compliance, One-Euro Kinematic
+ *      Filter (`OneEuroFilter`, `PoseAndHeadSmoother`), Client-to-Server AES-256-GCM Encrypted
+ *      Offline Recovery, Technique-Based Anti-Overlay (`WDA_EXCLUDEFROMCAPTURE`, Loopback HTTP
+ *      LLM Probe, `@electron/fuses`), Upgraded Cronbach Psychometrics, Student Strengths Report,
+ *      FERPA Video Playback Access Audit Log, and Automated Retention Governance & Legal Hold.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -54,6 +60,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +73,8 @@ import {
   TemporalRiskAggregator,
   runJsFallbackForward,
   runTemporalTcnFallbackForward,
+  runTemporalTcnV7FallbackForward,
+  evaluateNeuroSymbolicRules,
 } from '../client/src/engines/onnxDecisionEngine.js';
 import {
   evaluateAnswerLatency,
@@ -90,12 +99,18 @@ import {
   computeVoiceprintFromFrames,
   resampleTo16k,
 } from '../client/src/engines/audioEngine.js';
-import { OfflineSyncQueue } from '../client/src/engines/offlineQueue.js';
+import {
+  OfflineSyncQueue,
+  createEncryptedRecoveryBundle,
+  decryptRecoveryBundle,
+} from '../client/src/engines/offlineQueue.js';
 import {
   PerformanceGovernor,
   VisionProctoringEngine,
   BodyPartVisibilityTracker,
   POSE_LANDMARK_INDICES,
+  OneEuroFilter,
+  PoseAndHeadSmoother,
 } from '../client/src/engines/visionEngine.js';
 import {
   ExamVideoRecorder,
@@ -125,10 +140,13 @@ import {
   computeShannonEntropyBits,
 } from '../client/src/engines/telemetryCollector.js';
 import {
+  AGENT_VERSION,
   classifyProcessList,
   classifyListeningPorts,
   classifyForegroundWindow,
   detectHardwareDelta,
+  classifyStealthOverlayWindows,
+  probeLocalLlmHttpEndpoints,
   createDesktopAttestation,
   verifyDesktopAttestation,
 } from '../desktop-agent/osSentinel.js';
@@ -145,6 +163,7 @@ import {
   FEATURE_NAMES,
   RISK_CLASSES,
   TEMPORAL_FEATURE_NAMES,
+  TEMPORAL_FEATURE_NAMES_V7,
   TEMPORAL_RISK_CLASSES,
   TEMPORAL_WINDOW_STEPS,
   CHEATBENCH_STATES,
@@ -5600,7 +5619,7 @@ describe('Suite 11 — v6.0 Upper-Body Pose Visibility, ExamVideoRecorder, Harde
         localDecisionSummary: aiComboDecision,
       });
 
-      assert.equal(v6Attestation.agentVersion, '6.0.0');
+      assert.equal(v6Attestation.agentVersion, '7.0.0');
       assert.equal(v6Attestation.osRiskScore, aiComboDecision.osRiskScore);
       assert.equal(v6Attestation.osRiskTier, 'CRITICAL');
       assert.equal(v6Attestation.hardwareDeltaCount, 3);
@@ -5609,7 +5628,7 @@ describe('Suite 11 — v6.0 Upper-Body Pose Visibility, ExamVideoRecorder, Harde
       assert.equal(v6Attestation.localDecisionSummary.recommendedAction, 'TERMINATE_EXAM');
       assert.equal(verifyDesktopAttestation(v6Attestation), true);
 
-      // Valid v6 attestation MUST pass HTTP 200
+      // Valid v7 attestation MUST pass HTTP 200
       const validResp = await fetch(`${baseUrl}/api/downloads/verify-attestation`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5619,7 +5638,7 @@ describe('Suite 11 — v6.0 Upper-Body Pose Visibility, ExamVideoRecorder, Harde
       const validJson = await validResp.json();
       assert.equal(validJson.verified, true);
       assert.equal(validJson.agentType, 'desktop_agent');
-      assert.equal(validJson.agentVersion, '6.0.0');
+      assert.equal(validJson.agentVersion, '7.0.0');
 
       // Tampering osRiskScore MUST be rejected with HTTP 401!
       const tamperedAtt = { ...v6Attestation, osRiskScore: 0 };
@@ -5674,12 +5693,12 @@ describe('Suite 11 — v6.0 Upper-Body Pose Visibility, ExamVideoRecorder, Harde
     let lateProctorWs = null;
 
     try {
-      // 1. Verify GET /api/models/manifest reports 10 Apache-2.0 / MIT models including pose_landmarker_lite.task
+      // 1. Verify GET /api/models/manifest reports 11 Apache-2.0 / MIT models including pose_landmarker_lite.task & integrity_temporal_tcn_v7.onnx
       const manifestResp = await fetch(`${baseUrl}/api/models/manifest`);
       assert.equal(manifestResp.status, 200);
       const manifest = await manifestResp.json();
-      assert.equal(manifest.totalModels, 10, `Expected 10 bundled local models, got ${manifest.totalModels}`);
-      assert.equal(manifest.localModelCount, 10);
+      assert.equal(manifest.totalModels, 11, `Expected 11 bundled local models, got ${manifest.totalModels}`);
+      assert.equal(manifest.localModelCount, 11);
       assert.equal(manifest.agplFreeVerified, true);
       for (const m of manifest.models) {
         assert.ok(
@@ -6039,6 +6058,1011 @@ describe('Suite 11 — v6.0 Upper-Body Pose Visibility, ExamVideoRecorder, Harde
     }
   });
 });
+
+/* ============================================================================
+ * SUITE 12 — v7.0 NEURO-SYMBOLIC 32-FEAT ONNX, ONE-EURO FILTER, ANTI-OVERLAY,
+ *            AES-256-GCM RECOVERY, CRONBACH PSYCHOMETRICS, STRENGTHS & FERPA
+ * ============================================================================ */
+
+describe('Suite 12 — v7.0 Neuro-Symbolic 32-Feat ONNX, One-Euro Filter, Technique-Based Anti-Overlay, AES-256-GCM Recovery, Cronbach Psychometrics, Strengths Report & FERPA Retention', () => {
+  async function startIsolatedServer({ dbPath = ':memory:', seed = true, companionGraceMs = 0 } = {}) {
+    const srv = createServer({ dbPath, seed, companionGraceMs });
+    await new Promise((resolve) => srv.server.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.server.address();
+    return {
+      srv,
+      port,
+      baseUrl: `http://127.0.0.1:${port}`,
+      wsBase: `ws://127.0.0.1:${port}/ws`,
+    };
+  }
+
+  function buildSyntheticWebmBuffer(totalBytes = 512) {
+    const prefix = Buffer.from([
+      0x1a, 0x45, 0xdf, 0xa3, 0x9f,
+      0x42, 0x86, 0x81, 0x01,
+      0x42, 0xf7, 0x81, 0x01,
+      0x42, 0xf2, 0x81, 0x04,
+      0x42, 0xf3, 0x81, 0x08,
+      0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
+      0x42, 0x87, 0x81, 0x02,
+      0x42, 0x85, 0x81, 0x02,
+      0x18, 0x53, 0x80, 0x67,
+    ]);
+    const out = Buffer.alloc(Math.max(prefix.length, totalBytes));
+    prefix.copy(out, 0);
+    for (let i = prefix.length; i < out.length; i += 1) {
+      out[i] = (i * 37 + 19) & 0xff;
+    }
+    return out;
+  }
+
+  it('12.1 32-Feature Neuro-Symbolic TCN ONNX (integrity_temporal_tcn_v7.onnx) + Özseven Guardrails (R1..R7) + GDPR Art. 22 Trace + os_llm_overlay', async () => {
+    const tcnV7Path = path.join(PROJECT_ROOT, 'client', 'public', 'models', 'integrity_temporal_tcn_v7.onnx');
+    assert.ok(fs.existsSync(tcnV7Path), `Missing v7 ONNX model at ${tcnV7Path}`);
+    assert.equal(TEMPORAL_FEATURE_NAMES_V7.length, 32, 'Expected 32 v7 temporal features');
+
+    const tcnV7Session = await ort.InferenceSession.create(tcnV7Path, {
+      executionProviders: ['cpu'],
+    });
+
+    try {
+      const F = 32;
+      const T = TEMPORAL_WINDOW_STEPS; // 30
+
+      // 1. Construct 6 diverse [30, 32] sequences covering benign, dim-light benign, and v7 threats
+      const cleanSeq = new Float32Array(T * F);
+
+      const dimBenignSeq = new Float32Array(T * F);
+      for (let t = 0; t < T; t += 1) {
+        dimBenignSeq[t * F + 23] = 0.85; // lighting_quality_deficit (fairness calibrator only!)
+      }
+
+      const osOverlayBurstSeq = new Float32Array(T * F);
+      for (let t = 18; t <= 24; t += 1) {
+        osOverlayBurstSeq[t * F + 20] = 0.90; // overlay_gaze_dom_mismatch
+        osOverlayBurstSeq[t * F + 22] = 0.85; // answer_latency_anomaly
+        osOverlayBurstSeq[t * F + 27] = 0.96; // os_overlay_or_llm_port_flag
+        osOverlayBurstSeq[t * F + 29] = 0.78; // foreground_focus_hijack_ratio
+      }
+
+      const limbMissingSeq = new Float32Array(T * F);
+      for (let t = 14; t <= 23; t += 1) {
+        limbMissingSeq[t * F + 2] = 0.72; // gaze_away_ratio
+        limbMissingSeq[t * F + 24] = 0.92; // hands_below_desk_ratio
+        limbMissingSeq[t * F + 25] = 0.68; // shoulder_asymmetry_or_slump
+        limbMissingSeq[t * F + 26] = 0.85; // body_part_missing_streak
+      }
+
+      const answerFlipSeq = new Float32Array(T * F);
+      for (let t = 16; t <= 24; t += 1) {
+        answerFlipSeq[t * F + 13] = 0.65; // tab_blur_norm
+        answerFlipSeq[t * F + 30] = 0.88; // cursor_edge_exit_bias
+        answerFlipSeq[t * F + 31] = 0.92; // post_leave_answer_flip_score
+      }
+
+      const spoofSeq = new Float32Array(T * F);
+      for (let t = 18; t <= 25; t += 1) {
+        spoofSeq[t * F + 4] = 0.86; // identity_drift_score
+        spoofSeq[t * F + 5] = 0.92; // liveness_spoof_prob
+      }
+
+      const testSeqs = [
+        ['clean', cleanSeq],
+        ['dim_benign', dimBenignSeq],
+        ['os_overlay_burst', osOverlayBurstSeq],
+        ['limb_missing', limbMissingSeq],
+        ['answer_flip', answerFlipSeq],
+        ['face_spoof', spoofSeq],
+      ];
+
+      let maxProbDiff = 0;
+      let maxAttnDiff = 0;
+
+      for (const [label, seq] of testSeqs) {
+        const out = await tcnV7Session.run({
+          sequence: new ort.Tensor('float32', seq, [1, T, F]),
+        });
+        assert.deepEqual(Array.from(out.probabilities.dims), [1, 6], `[${label}] probabilities dims mismatch`);
+        assert.deepEqual(Array.from(out.attention_weights.dims), [1, 30], `[${label}] attention_weights dims mismatch`);
+
+        const onnxProbs = Array.from(out.probabilities.data);
+        const onnxAttn = Array.from(out.attention_weights.data);
+        const probSum = onnxProbs.reduce((a, b) => a + b, 0);
+        const attnSum = onnxAttn.reduce((a, b) => a + b, 0);
+        assert.ok(Math.abs(probSum - 1) < 1e-4, `[${label}] probabilities must sum to 1, got ${probSum}`);
+        assert.ok(Math.abs(attnSum - 1) < 1e-4, `[${label}] attention_weights must sum to 1, got ${attnSum}`);
+
+        const fb = runTemporalTcnV7FallbackForward(seq);
+        for (let c = 0; c < 6; c += 1) {
+          maxProbDiff = Math.max(maxProbDiff, Math.abs(onnxProbs[c] - fb.probabilities[c]));
+        }
+        for (let t = 0; t < T; t += 1) {
+          maxAttnDiff = Math.max(maxAttnDiff, Math.abs(onnxAttn[t] - fb.attentionWeights[t]));
+        }
+      }
+
+      assert.ok(maxProbDiff < 1e-5, `TCN-v7 probabilities parity maxDiff=${maxProbDiff} must be < 1e-5`);
+      assert.ok(maxAttnDiff < 1e-5, `TCN-v7 attention parity maxDiff=${maxAttnDiff} must be < 1e-5`);
+
+      // 2. Dim-lighting fairness check (trustScore >= 95 & never cites lighting_quality_deficit)
+      const v7Engine = new OnnxDecisionEngine({ preferV7: true, useWorker: false });
+      const dimEval = await v7Engine.evaluate(dimBenignSeq);
+      assert.equal(dimEval.modelArch, 'neuro-symbolic-tcn-30x32');
+      assert.equal(dimEval.dominantRisk, 'benign');
+      assert.ok(
+        dimEval.trustScore >= 95,
+        `Expected dim-lighting benign trustScore >= 95 on v7 TCN, got ${dimEval.trustScore}`
+      );
+      assert.equal(dimEval.cheatBenchState, CHEATBENCH_STATES.BENIGN);
+      assert.equal(
+        dimEval.topContributingFactors.some((fac) => fac.feature === 'lighting_quality_deficit'),
+        false,
+        'lighting_quality_deficit must NEVER be reported as an integrity violation factor'
+      );
+      assert.equal(dimEval.gdprArt22Trace.emotionInferenceUsed, false);
+      assert.equal(dimEval.gdprArt22Trace.euAiActArt5Compliant, true);
+      assert.equal(dimEval.gdprArt22Trace.triggeredSymbolicRules.length, 0);
+
+      // 3. Direct verification of ALL 7 Özseven (2026) Neuro-Symbolic Guardrails (R1..R7)
+      const neutralNeural = [0.85, 0.03, 0.03, 0.03, 0.03, 0.03];
+      const ruleCases = [
+        {
+          ruleId: 'R1_OS_OVERLAY_OR_LLM_PORT',
+          expectedClass: 'browser_environment_violation',
+          features: { os_overlay_or_llm_port_flag: 0.96, overlay_gaze_dom_mismatch: 0.88, foreground_focus_hijack_ratio: 0.75 },
+          accommodation: 'neurodivergent_gaze', // Red-Team invariant: R1 NEVER suppressed by gaze accommodation!
+        },
+        {
+          ruleId: 'R2_HARDWARE_CAPTURE_HOTPLUG',
+          expectedClass: 'browser_environment_violation',
+          features: { hardware_capture_vdd_flag: 0.95, environment_spoof_flag: 0.85 },
+          accommodation: 'none',
+        },
+        {
+          ruleId: 'R3_SUSTAINED_LIMB_MISSING_PLUS_GAZE',
+          expectedClass: 'gaze_notes_risk',
+          features: { hands_below_desk_ratio: 0.90, body_part_missing_streak: 0.82, gaze_away_ratio: 0.65 },
+          accommodation: 'none',
+        },
+        {
+          ruleId: 'R4_POST_LEAVE_ANSWER_FLIP_PLUS_BLUR',
+          expectedClass: 'browser_environment_violation',
+          features: { post_leave_answer_flip_score: 0.92, tab_blur_norm: 0.62, cursor_edge_exit_bias: 0.84 },
+          accommodation: 'none',
+        },
+        {
+          ruleId: 'R5_PHONE_PLUS_HOI',
+          expectedClass: 'secondary_device_risk',
+          features: { phone_object_conf: 0.88, hand_object_interaction: 0.82 },
+          accommodation: 'none',
+        },
+        {
+          ruleId: 'R6_VOICEPRINT_OR_LIPSYNC_ASSIST',
+          expectedClass: 'external_assistance_audio',
+          features: { audio_speech_ratio: 0.72, audio_lipsync_mismatch: 0.84, speaker_voiceprint_drift: 0.80 },
+          accommodation: 'none',
+        },
+        {
+          ruleId: 'R7_PASSIVE_FACE_SPOOF',
+          expectedClass: 'impersonation_spoof_risk',
+          features: { liveness_spoof_prob: 0.92, identity_drift_score: 0.84 },
+          accommodation: 'none',
+        },
+      ];
+
+      for (const rc of ruleCases) {
+        const res = evaluateNeuroSymbolicRules(rc.features, neutralNeural, rc.accommodation);
+        assert.ok(
+          res.triggeredSymbolicRules.some((r) => r.id === rc.ruleId),
+          `Expected symbolic rule ${rc.ruleId} to trigger, got: ${JSON.stringify(res.triggeredSymbolicRules)}`
+        );
+        assert.ok(res.alpha >= 0.18 && res.alpha <= 0.65, `Expected valid dynamic fusion alpha, got ${res.alpha}`);
+        assert.equal(res.gdprArt22Trace.emotionInferenceUsed, false);
+        assert.equal(res.gdprArt22Trace.euAiActArt5Compliant, true);
+        assert.equal(res.gdprArt22Trace.humanReviewRequired, true);
+        assert.ok(
+          res.gdprArt22Trace.humanReadableRationale.includes(rc.ruleId),
+          `Expected GDPR Art. 22 rationale to cite ${rc.ruleId}`
+        );
+      }
+
+      // Fairness & accommodation guardrails: screen_reader_assistive exempts R6; dim-light raises R7 threshold
+      const screenReaderRes = evaluateNeuroSymbolicRules(
+        { audio_speech_ratio: 0.75, audio_lipsync_mismatch: 0.88, speaker_voiceprint_drift: 0.82 },
+        [0.95, 0.01, 0.01, 0.01, 0.01, 0.01],
+        'screen_reader_assistive'
+      );
+      assert.equal(
+        screenReaderRes.triggeredSymbolicRules.some((r) => r.id === 'R6_VOICEPRINT_OR_LIPSYNC_ASSIST'),
+        false,
+        'screen_reader_assistive accommodation must exempt synthesized speech from R6'
+      );
+      assert.equal(screenReaderRes.gdprArt22Trace.emotionInferenceUsed, false);
+      assert.equal(screenReaderRes.gdprArt22Trace.euAiActArt5Compliant, true);
+
+      const dimMildSpoofRes = evaluateNeuroSymbolicRules(
+        { liveness_spoof_prob: 0.62, lighting_quality_deficit: 0.80 },
+        [0.95, 0.01, 0.01, 0.01, 0.01, 0.01],
+        'none'
+      );
+      assert.equal(
+        dimMildSpoofRes.triggeredSymbolicRules.some((r) => r.id === 'R7_PASSIVE_FACE_SPOOF'),
+        false,
+        'Dim-lighting fairness guard must raise R7 spoof threshold to 0.72 so mild low-light grain (0.62) does not falsely flag'
+      );
+
+      // 4. TemporalRiskAggregator.injectDemoScenario('os_llm_overlay') full v7 evaluation
+      const osAgg = new TemporalRiskAggregator({ accommodation: 'neurodivergent_gaze', strictness: 'standard_mba' });
+      const now = Date.now();
+      for (let i = 0; i < 6; i += 1) {
+        osAgg.pushVisionSample(
+          { faceCount: 1, gaze: { lookingAway: false }, headPose: { yaw: 1, pitch: -1, roll: 0 }, objects: [] },
+          now - (22 - i) * 1000
+        );
+      }
+      osAgg.injectDemoScenario('os_llm_overlay', now);
+      const osEval = await osAgg.evaluateWith(v7Engine, now);
+
+      assert.equal(osEval.modelArch, 'neuro-symbolic-tcn-30x32');
+      assert.equal(osEval.dominantRisk, 'browser_environment_violation');
+      assert.ok(osEval.trustScore < 45, `Expected os_llm_overlay trustScore < 45, got ${osEval.trustScore}`);
+      assert.equal(osEval.cheatBenchState, CHEATBENCH_STATES.CONFIRMED);
+      assert.ok(
+        osEval.gdprArt22Trace.triggeredSymbolicRules.some((r) => r.id === 'R1_OS_OVERLAY_OR_LLM_PORT'),
+        `Expected R1_OS_OVERLAY_OR_LLM_PORT in os_llm_overlay GDPR trace, got ${JSON.stringify(osEval.gdprArt22Trace.triggeredSymbolicRules)}`
+      );
+      assert.equal(osEval.gdprArt22Trace.emotionInferenceUsed, false);
+      assert.equal(osEval.gdprArt22Trace.euAiActArt5Compliant, true);
+      assert.equal(osEval.gdprArt22Trace.humanReviewRequired, true);
+      assert.ok(osEval.neuroSymbolicFusion.alpha > 0);
+
+      v7Engine.dispose();
+    } finally {
+      if (typeof tcnV7Session.release === 'function') {
+        await tcnV7Session.release();
+      }
+    }
+  });
+
+  it('12.2 One-Euro Kinematic Filter (OneEuroFilter & PoseAndHeadSmoother) & Client-to-Server AES-256-GCM Encrypted Offline Recovery', async () => {
+    // -------------------------------------------------------------------------
+    // A. One-Euro Kinematic Filter: >=75% stationary jitter attenuation + fast step convergence
+    // -------------------------------------------------------------------------
+    const filter = new OneEuroFilter({ minCutoff: 0.8, beta: 0.04, dCutoff: 1.0, freq: 15 });
+    const dt = 1 / 15;
+    let rawSqSum = 0;
+    let filtSqSum = 0;
+    let sampleCount = 0;
+
+    // 90 frames of stationary 0-degree pose with high-frequency +/- 4.0 deg webcam jitter
+    for (let i = 0; i < 90; i += 1) {
+      const t = i * dt;
+      const raw = (i % 2 === 0 ? 4.0 : -4.0) + 0.8 * Math.sin(i * 2.3);
+      const smoothed = filter.filter(raw, t);
+      if (i >= 10) {
+        rawSqSum += raw * raw;
+        filtSqSum += smoothed * smoothed;
+        sampleCount += 1;
+      }
+    }
+    const rawRms = Math.sqrt(rawSqSum / sampleCount);
+    const filtRms = Math.sqrt(filtSqSum / sampleCount);
+    const attenuationPct = (1 - filtRms / rawRms) * 100;
+    assert.ok(
+      attenuationPct >= 75,
+      `Expected OneEuroFilter stationary jitter attenuation >= 75%, got ${attenuationPct.toFixed(1)}% (rawRMS=${rawRms.toFixed(3)}, filtRMS=${filtRms.toFixed(3)})`
+    );
+
+    // Fast intentional step (0 deg -> 35 deg head turn): cutoff adapts upward & tracks with low lag
+    filter.reset();
+    let stepVal = 0;
+    for (let i = 0; i < 15; i += 1) {
+      stepVal = filter.filter(0, i * dt);
+    }
+    let peakCutoffDuringStep = filter.minCutoff;
+    for (let i = 15; i < 25; i += 1) {
+      stepVal = filter.filter(35.0, i * dt);
+      if (filter.lastCutoff > peakCutoffDuringStep) {
+        peakCutoffDuringStep = filter.lastCutoff;
+      }
+    }
+    assert.ok(
+      stepVal >= 31.5,
+      `Expected OneEuroFilter fast step convergence >= 90% of 35° (31.5°) within 10 frames, got ${stepVal.toFixed(2)}°`
+    );
+    assert.ok(
+      peakCutoffDuringStep > filter.minCutoff * 2,
+      `Expected adaptive cutoff fc to rise during rapid step motion (minCutoff=${filter.minCutoff}, peak=${peakCutoffDuringStep.toFixed(2)})`
+    );
+
+    // PoseAndHeadSmoother multi-channel verification (head pose, gaze, 33 pose landmarks)
+    const smoother = new PoseAndHeadSmoother();
+    const fakeLandmarks = Array.from({ length: 33 }, (_, idx) => ({
+      x: 0.5 + (idx % 3) * 0.02,
+      y: 0.4 + (idx % 4) * 0.05,
+      z: 0,
+      visibility: 0.95,
+    }));
+    const frame1 = smoother.smoothFrame(
+      { headPose: { yaw: 2, pitch: -1, roll: 0.5 }, gaze: { x: 0.1, y: -0.05 }, poseLandmarks: fakeLandmarks },
+      1.0
+    );
+    const noisyLandmarks = fakeLandmarks.map((pt) => ({ ...pt, x: pt.x + 0.06, y: pt.y - 0.05 }));
+    const frame2 = smoother.smoothFrame(
+      { headPose: { yaw: 8, pitch: -7, roll: 4 }, gaze: { x: 0.35, y: -0.30 }, poseLandmarks: noisyLandmarks },
+      1.0 + 1 / 15
+    );
+    assert.ok(Math.abs(frame2.headPose.yaw - 2) < Math.abs(8 - 2), 'PoseAndHeadSmoother should damp single-frame yaw spike');
+    assert.ok(Math.abs(frame2.gaze.x - 0.1) < Math.abs(0.35 - 0.1), 'PoseAndHeadSmoother should damp single-frame gaze spike');
+    assert.equal(frame2.poseLandmarks.length, 33);
+    assert.ok(
+      Math.abs(frame2.poseLandmarks[POSE_LANDMARK_INDICES.LEFT_WRIST].x - frame1.poseLandmarks[POSE_LANDMARK_INDICES.LEFT_WRIST].x) < 0.05,
+      'PoseAndHeadSmoother should damp single-frame wrist landmark jitter'
+    );
+    smoother.reset();
+
+    // -------------------------------------------------------------------------
+    // B. Genuine Client-to-Server AES-256-GCM Encrypted Offline Recovery Round-Trip
+    // -------------------------------------------------------------------------
+    const { srv, baseUrl } = await startIsolatedServer();
+    try {
+      const createRes = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-marcus-chen' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      const sessionId = created.id;
+
+      // Start session & fetch authoritative studentCode
+      const startRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientFingerprint: 'fp-recovery-test-v7' }),
+      });
+      assert.equal(startRes.status, 200);
+
+      const detailRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}?role=student`).then((r) =>
+        r.json()
+      );
+      const studentCode = detailRes.user.studentIdCode;
+      assert.ok(studentCode && studentCode.length >= 4, `Expected studentIdCode, got ${studentCode}`);
+
+      // Online before Wi-Fi drop: save Q1 directly to server (canonical index 1)
+      const q1Res = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/answers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questionId: 'mba640-q1', selectedOption: 1, dwellMs: 28_000 }),
+      });
+      assert.equal(q1Res.status, 200);
+
+      // Simulate Wi-Fi drop: client creates AES-256-GCM recovery bundle containing Q1 (different value to confirm no overwrite!), Q2, and Q3
+      const clientBundle = await createEncryptedRecoveryBundle({
+        sessionId,
+        examId: 'mba-640-midterm',
+        studentCode,
+        answers: {
+          'mba640-q1': 3, // already synced on server as 1 — server must preserve existing answer
+          'mba640-q2': 2,
+          'mba640-q3': 0,
+        },
+        questionTimings: {
+          'mba640-q1': 28_000,
+          'mba640-q2': 41_200,
+          'mba640-q3': 35_800,
+        },
+        pendingEvents: [{ eventType: 'offline_buffer_snapshot', ts: new Date().toISOString() }],
+      });
+
+      assert.equal(clientBundle.format, 'veritas-recovery-v1');
+      assert.equal(clientBundle.alg, 'AES-256-GCM');
+      assert.equal(clientBundle.kdf, 'PBKDF2-SHA256');
+      assert.match(clientBundle.payloadSha256, /^[a-f0-9]{64}$/);
+
+      // Client-side decrypt verification
+      const clientDecrypted = await decryptRecoveryBundle(clientBundle, { sessionId, studentCode });
+      assert.equal(clientDecrypted.verified, true);
+      assert.equal(clientDecrypted.answers['mba640-q2'], 2);
+
+      // Server-side decryption & merge via POST /api/sessions/:id/recover-bundle
+      const recoverRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/recover-bundle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: clientBundle }),
+      });
+      assert.equal(recoverRes.status, 200, `Expected 200 from recover-bundle, got ${recoverRes.status}`);
+      const recoverJson = await recoverRes.json();
+      assert.equal(recoverJson.recovered, true);
+      assert.equal(recoverJson.recoveredAnswerCount, 2);
+      assert.deepEqual([...recoverJson.recoveredQuestionIds].sort(), ['mba640-q2', 'mba640-q3']);
+      assert.equal(recoverJson.session.answers['mba640-q1'], 1, 'Existing server-synced answer must NOT be overwritten');
+      assert.equal(recoverJson.session.answers['mba640-q2'], 2);
+      assert.equal(recoverJson.session.answers['mba640-q3'], 0);
+      assert.equal(recoverJson.session.questionTimings['mba640-q2'], 41_200);
+      assert.equal(recoverJson.event.eventType, 'offline_recovery_bundle_imported');
+      assert.ok(recoverJson.event.eventHash && recoverJson.event.signature);
+
+      // Cryptographic hash chain MUST remain 100% valid
+      const chainRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/verify-chain`).then((r) =>
+        r.json()
+      );
+      assert.equal(chainRes.valid, true, `Expected valid audit chain after recovery import, got ${JSON.stringify(chainRes)}`);
+      assert.equal(chainRes.brokenLinks.length, 0);
+
+      // Red-Team 1: Tampered ciphertext MUST be rejected with HTTP 401
+      const rawCipherBytes = Buffer.from(clientBundle.ciphertextBase64, 'base64');
+      rawCipherBytes[0] ^= 0xff;
+      const tamperedCipherBundle = {
+        ...clientBundle,
+        ciphertextBase64: rawCipherBytes.toString('base64'),
+      };
+      const tamperCipherResp = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/recover-bundle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: tamperedCipherBundle }),
+      });
+      assert.equal(tamperCipherResp.status, 401, 'Tampered AES-256-GCM ciphertext must return HTTP 401');
+
+      // Red-Team 2: Tampered SHA-256 digest MUST be rejected with HTTP 400
+      const tamperedShaBundle = {
+        ...clientBundle,
+        payloadSha256: '0'.repeat(64),
+      };
+      const tamperShaResp = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/recover-bundle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: tamperedShaBundle }),
+      });
+      assert.equal(tamperShaResp.status, 400, 'Tampered payloadSha256 must return HTTP 400');
+
+      // Red-Team 3: Bundle encrypted for a DIFFERENT student MUST be rejected with HTTP 401
+      const wrongStudentBundle = await createEncryptedRecoveryBundle({
+        sessionId,
+        examId: 'mba-640-midterm',
+        studentCode: 'SC-MBA-WRONG-STUDENT-999',
+        answers: { 'mba640-q4': 1 },
+      });
+      const wrongStudentResp = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/recover-bundle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: wrongStudentBundle }),
+      });
+      assert.equal(wrongStudentResp.status, 401, 'Wrong-student encrypted recovery bundle must return HTTP 401');
+    } finally {
+      await srv.close({ closeDatabase: true });
+    }
+  });
+
+  it('12.3 Technique-Based Sentinel Secure Browser v7.0: WDA_EXCLUDEFROMCAPTURE, Loopback HTTP Ollama Probe, LocalDecisionEngine TERMINATE_EXAM & @electron/fuses Package', async () => {
+    assert.equal(AGENT_VERSION, '7.0.0');
+
+    // -------------------------------------------------------------------------
+    // A. Technique-Based Stealth Overlay Window Classifier (catches renamed binaries!)
+    // -------------------------------------------------------------------------
+    const stealthRes = classifyStealthOverlayWindows(
+      [
+        // 1. Renamed Windows stealth overlay disguised as RuntimeBroker.exe using WDA_EXCLUDEFROMCAPTURE (0x11)
+        {
+          pid: 4100,
+          processName: 'RuntimeBroker.exe',
+          title: 'System Host',
+          displayAffinity: 0x11,
+        },
+        // 2. macOS capture-excluded floating overlay (kCGWindowSharingState === 0)
+        {
+          pid: 5200,
+          processName: 'NotesHelper',
+          title: '',
+          sharingState: 0,
+          windowLayer: 25,
+          opacity: 0.92,
+        },
+        // 3. Click-through floating overlay (WS_EX_TOPMOST + WS_EX_LAYERED + WS_EX_NOACTIVATE)
+        {
+          pid: 6300,
+          processName: 'svchost_helper.exe',
+          title: 'Transparent Assistant',
+          displayAffinity: 0,
+          exStyleTopmost: true,
+          exStyleLayered: true,
+          exStyleNoActivate: true,
+          opacity: 0.78,
+        },
+        // 4. VeritasProctor's own setContentProtection(true) window (by selfPid) -> MUST be ignored!
+        {
+          pid: 9999,
+          processName: 'Electron.exe',
+          title: 'VeritasProctor — Southern College Exam Kiosk',
+          displayAffinity: 0x11,
+        },
+        // 5. VeritasProctor's own helper process (by processName) -> MUST be ignored!
+        {
+          pid: 10001,
+          processName: 'VeritasProctor-Sentinel.exe',
+          title: 'Southern College Exam Kiosk',
+          displayAffinity: 0x11,
+        },
+        // 6. Trusted macOS system owner WindowServer -> MUST be ignored!
+        {
+          pid: 120,
+          processName: 'WindowServer',
+          title: 'Menubar',
+          sharingState: 0,
+          windowLayer: 25,
+        },
+        // 7. Benign standard application window -> MUST be ignored!
+        {
+          pid: 7400,
+          processName: 'explorer.exe',
+          title: 'Desktop',
+          displayAffinity: 0,
+          exStyleTopmost: false,
+          exStyleLayered: false,
+          exStyleNoActivate: false,
+        },
+      ],
+      { selfPid: 9999 }
+    );
+
+    assert.equal(stealthRes.ignoredSelfCount, 2, `Expected 2 VeritasProctor self windows ignored, got ${stealthRes.ignoredSelfCount}`);
+    assert.equal(stealthRes.ignoredSystemCount, 1, `Expected 1 trusted macOS system owner ignored, got ${stealthRes.ignoredSystemCount}`);
+    assert.equal(stealthRes.threatCount, 3, `Expected 3 stealth overlay threats, got ${stealthRes.threatCount}`);
+    assert.equal(stealthRes.highestSeverity, 'critical');
+    assert.equal(stealthRes.byRule.stealth_wda_exclude_from_capture.length, 1);
+    assert.equal(stealthRes.byRule.stealth_wda_exclude_from_capture[0].processName, 'RuntimeBroker.exe');
+    assert.equal(stealthRes.byRule.stealth_macos_sharing_none_overlay.length, 1);
+    assert.equal(stealthRes.byRule.stealth_macos_sharing_none_overlay[0].processName, 'NotesHelper');
+    assert.equal(stealthRes.byRule.stealth_topmost_layered_overlay.length, 1);
+    assert.equal(stealthRes.byRule.stealth_topmost_layered_overlay[0].processName, 'svchost_helper.exe');
+
+    // Feed renamed RuntimeBroker stealth overlay into DesktopLocalDecisionEngine -> TERMINATE_EXAM
+    const stealthDecision = new DesktopLocalDecisionEngine().evaluateTick({
+      processScan: classifyProcessList(['RuntimeBroker.exe']), // clean by process name alone!
+      portScan: classifyListeningPorts([]),
+      stealthOverlayScan: {
+        findings: stealthRes.byRule.stealth_wda_exclude_from_capture,
+      },
+      vmCheck: { isVirtualMachine: false, confidence: 0 },
+      displayCount: 1,
+    });
+    assert.equal(stealthDecision.dominantClass, 'os_overlay_ai');
+    assert.ok(stealthDecision.osRiskScore >= 95, `Expected osRiskScore >= 95 for stealth overlay, got ${stealthDecision.osRiskScore}`);
+    assert.equal(stealthDecision.osRiskTier, 'CRITICAL');
+    assert.equal(stealthDecision.recommendedAction, 'TERMINATE_EXAM');
+    assert.ok(stealthDecision.latencyMs < 1, `Expected latency < 1ms, got ${stealthDecision.latencyMs}ms`);
+
+    // -------------------------------------------------------------------------
+    // B. Ephemeral Local HTTP Mock Ollama `/api/tags` Server + Loopback Probe + LocalDecisionEngine
+    // -------------------------------------------------------------------------
+    const mockOllamaServer = http.createServer((req, res) => {
+      if (req.url === '/api/tags') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            models: [
+              { name: 'llama3.2:latest', size: 2_019_393_189 },
+              { name: 'qwen2.5:7b', size: 4_683_087_332 },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, service: 'benign-local-service' }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+    });
+
+    await new Promise((resolve) => mockOllamaServer.listen(0, '127.0.0.1', resolve));
+    const mockPort = mockOllamaServer.address().port;
+
+    try {
+      const probeRes = await probeLocalLlmHttpEndpoints({
+        timeoutMs: 1000,
+        endpoints: [
+          {
+            id: 'mock-ollama',
+            provider: 'Ollama',
+            url: `http://127.0.0.1:${mockPort}/api/tags`,
+            port: mockPort,
+          },
+          {
+            id: 'benign-local',
+            provider: 'Benign',
+            url: `http://127.0.0.1:${mockPort}/health`,
+            port: mockPort,
+          },
+        ],
+      });
+
+      assert.equal(probeRes.detectedCount, 1, `Expected 1 live LLM finding, got ${probeRes.detectedCount}`);
+      assert.equal(probeRes.findings.length, 1);
+      assert.equal(probeRes.findings[0].provider, 'Ollama');
+      assert.ok(
+        probeRes.findings[0].models.includes('llama3.2:latest'),
+        `Expected llama3.2:latest in probed models, got ${JSON.stringify(probeRes.findings[0].models)}`
+      );
+
+      // Evaluate loopback LLM finding inside DesktopLocalDecisionEngine -> os_overlay_ai + TERMINATE_EXAM
+      const llmDecision = new DesktopLocalDecisionEngine().evaluateTick({
+        processScan: classifyProcessList([]),
+        portScan: classifyListeningPorts([]),
+        loopbackLlmProbe: probeRes,
+        vmCheck: { isVirtualMachine: false, confidence: 0 },
+        displayCount: 1,
+      });
+      assert.equal(llmDecision.dominantClass, 'os_overlay_ai');
+      assert.ok(llmDecision.osRiskScore >= 95, `Expected osRiskScore >= 95 for live Ollama probe, got ${llmDecision.osRiskScore}`);
+      assert.equal(llmDecision.osRiskTier, 'CRITICAL');
+      assert.equal(llmDecision.recommendedAction, 'TERMINATE_EXAM');
+      assert.equal(llmDecision.loopbackLlmCount, 1);
+    } finally {
+      await new Promise((resolve) => mockOllamaServer.close(resolve));
+    }
+
+    // -------------------------------------------------------------------------
+    // C. Verify `desktop-agent/fuses.config.json` & `GET /api/downloads/desktop-agent.zip`
+    // -------------------------------------------------------------------------
+    const fusesPath = path.join(PROJECT_ROOT, 'desktop-agent', 'fuses.config.json');
+    assert.ok(fs.existsSync(fusesPath), `Missing ${fusesPath}`);
+    const fusesCfg = JSON.parse(fs.readFileSync(fusesPath, 'utf8'));
+    assert.equal(fusesCfg.agentVersion, '7.0.0');
+    assert.equal(fusesCfg.fuses.RunAsNode, false);
+    assert.equal(fusesCfg.fuses.EnableCookieEncryption, true);
+    assert.equal(fusesCfg.fuses.EnableNodeOptionsEnvironmentVariable, false);
+    assert.equal(fusesCfg.fuses.EnableNodeCliInspectArguments, false);
+    assert.equal(fusesCfg.fuses.EnableEmbeddedAsarIntegrityValidation, true);
+    assert.equal(fusesCfg.fuses.OnlyLoadAppFromAsar, true);
+
+    const { srv, baseUrl } = await startIsolatedServer();
+    const tmpZipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veritas-v7-zip-'));
+    try {
+      const zipResp = await fetch(`${baseUrl}/api/downloads/desktop-agent.zip`);
+      assert.equal(zipResp.status, 200);
+      assert.ok((zipResp.headers.get('content-type') || '').includes('application/zip'));
+      const zipBuf = Buffer.from(await zipResp.arrayBuffer());
+      const zipPath = path.join(tmpZipDir, 'desktop-agent.zip');
+      fs.writeFileSync(zipPath, zipBuf);
+
+      const pyCheck = spawnSync(
+        'python3',
+        [
+          '-c',
+          'import json, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); print(json.dumps({"bad": z.testzip(), "names": z.namelist()}))',
+          zipPath,
+        ],
+        { encoding: 'utf8' }
+      );
+      assert.equal(pyCheck.status, 0, `Python zipfile check failed: ${pyCheck.stderr}`);
+      const pyResult = JSON.parse(pyCheck.stdout);
+      assert.equal(pyResult.bad, null, `Expected zipfile.testzip() === None, got ${pyResult.bad}`);
+      assert.ok(
+        pyResult.names.some((n) => n.endsWith('/fuses.config.json') || n === 'fuses.config.json'),
+        `Expected fuses.config.json inside desktop-agent.zip, found: ${JSON.stringify(pyResult.names)}`
+      );
+      assert.ok(
+        pyResult.names.some((n) => n.endsWith('/osSentinel.js')),
+        'Expected osSentinel.js inside desktop-agent.zip'
+      );
+      assert.ok(
+        pyResult.names.some((n) => n.endsWith('/localDecisionEngine.js')),
+        'Expected localDecisionEngine.js inside desktop-agent.zip'
+      );
+    } finally {
+      await srv.close({ closeDatabase: true });
+      fs.rmSync(tmpZipDir, { recursive: true, force: true });
+    }
+  });
+
+  it('12.4 Upgraded ExamSoft Psychometrics, Student Strengths Report, FERPA Video Access Audit Log & Automated Retention Governance / Legal Hold', async () => {
+    const { srv, baseUrl } = await startIsolatedServer();
+    const createdSessionDirs = [];
+
+    try {
+      // -----------------------------------------------------------------------
+      // A. Upgraded ExamSoft Psychometrics on mba-640-midterm & mba-690-capstone
+      // -----------------------------------------------------------------------
+      const p640Resp = await fetch(`${baseUrl}/api/exams/mba-640-midterm/psychometrics`);
+      assert.equal(p640Resp.status, 200);
+      const p640 = await p640Resp.json();
+      assert.equal(typeof p640.summary.cronbachAlpha, 'number', `Expected numeric cronbachAlpha on mba-640-midterm, got ${p640.summary.cronbachAlpha}`);
+      assert.ok(Array.isArray(p640.items) && p640.items.length === 8);
+      for (const item of p640.items) {
+        assert.ok('pointBiserial' in item, `Missing pointBiserial on ${item.questionId}`);
+        assert.ok('alphaIfDeleted' in item, `Missing alphaIfDeleted on ${item.questionId}`);
+        assert.ok(Array.isArray(item.nonFunctioningDistractors), `Expected nonFunctioningDistractors array on ${item.questionId}`);
+        assert.equal(typeof item.distractorEfficiencyPct, 'number', `Expected numeric distractorEfficiencyPct on ${item.questionId}`);
+      }
+      assert.ok(
+        p640.items.some((it) => typeof it.pointBiserial === 'number'),
+        'Expected at least one numeric pointBiserial correlation across mba-640-midterm items'
+      );
+      assert.ok(
+        p640.items.some((it) => typeof it.alphaIfDeleted === 'number'),
+        'Expected at least one numeric alphaIfDeleted across mba-640-midterm items'
+      );
+
+      // Submit a 2nd mba-690-capstone session with partial spreadsheet score so mixed-format Cronbach alpha computes cleanly
+      const cap2Create = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: 'mba-690-capstone', userId: 'usr-marcus-chen' }),
+      }).then((r) => r.json());
+      await fetch(`${baseUrl}/api/sessions/${cap2Create.id}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientFingerprint: 'fp-cap-psycho-v7' }),
+      });
+      await fetch(`${baseUrl}/api/sessions/${cap2Create.id}/answers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questionId: 'mba690-q1', selectedOption: 0, dwellMs: 24_000 }),
+      });
+      await fetch(`${baseUrl}/api/sessions/${cap2Create.id}/answers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionId: 'mba690-q5',
+          type: 'spreadsheet',
+          spreadsheetCells: { B2: '=B1*0.25', C2: '=C1*0.25' },
+          dwellMs: 55_000,
+        }),
+      });
+      await fetch(`${baseUrl}/api/sessions/${cap2Create.id}/submit`, { method: 'POST' });
+
+      const p690Resp = await fetch(`${baseUrl}/api/exams/mba-690-capstone/psychometrics`);
+      assert.equal(p690Resp.status, 200);
+      const p690 = await p690Resp.json();
+      assert.ok('cronbachAlpha' in p690.summary, 'Expected cronbachAlpha in mba-690-capstone psychometrics summary');
+      assert.equal(typeof p690.summary.cronbachAlpha, 'number', `Expected numeric mixed-format cronbachAlpha on mba-690-capstone, got ${p690.summary.cronbachAlpha}`);
+      for (const item of p690.items) {
+        assert.ok('pointBiserial' in item, `Missing pointBiserial on ${item.questionId}`);
+        assert.ok('alphaIfDeleted' in item, `Missing alphaIfDeleted on ${item.questionId}`);
+        assert.ok(Array.isArray(item.nonFunctioningDistractors), `Missing nonFunctioningDistractors on ${item.questionId}`);
+        assert.ok('distractorEfficiencyPct' in item, `Missing distractorEfficiencyPct on ${item.questionId}`);
+      }
+
+      // -----------------------------------------------------------------------
+      // B. Student Strengths & Opportunities Report + Zero Answer-Key Leakage + 403 Unsubmitted Guard
+      // -----------------------------------------------------------------------
+      const strResp = await fetch(`${baseUrl}/api/sessions/priya-640-demo/strengths-report?role=student`);
+      assert.equal(strResp.status, 200);
+      const strReport = await strResp.json();
+      assert.equal(strReport.answerKeyRedacted, true);
+      assert.ok(Array.isArray(strReport.competencyBreakdown) && strReport.competencyBreakdown.length >= 4);
+      assert.ok(Array.isArray(strReport.strengths) && strReport.strengths.length >= 1);
+      assert.ok(Array.isArray(strReport.opportunities));
+      assert.ok(Array.isArray(strReport.studyRecommendations) && strReport.studyRecommendations.length >= 1);
+      assert.equal(typeof strReport.cohortOverallMeanPercent, 'number');
+      assert.equal(typeof strReport.overallDeltaVsCohort, 'number');
+      for (const c of strReport.competencyBreakdown) {
+        assert.equal(typeof c.studentScorePercent, 'number');
+        assert.equal(typeof c.cohortMeanPercent, 'number');
+        assert.equal(typeof c.deltaVsCohort, 'number');
+      }
+      // Strict Red-Team zero answer-key leakage assertion
+      const rawReportStr = JSON.stringify(strReport);
+      assert.equal(rawReportStr.includes('"correctIndex"'), false, 'strengths-report must NEVER leak correctIndex');
+      assert.equal(rawReportStr.includes('"explanation"'), false, 'strengths-report must NEVER leak explanation');
+      assert.equal(rawReportStr.includes('"expectedTargets"'), false, 'strengths-report must NEVER leak expectedTargets');
+
+      // Unsubmitted student session MUST receive HTTP 403
+      const unsubSess = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-priya-patel' }),
+      }).then((r) => r.json());
+      const unsubResp = await fetch(
+        `${baseUrl}/api/sessions/${encodeURIComponent(unsubSess.id)}/strengths-report?role=student`
+      );
+      assert.equal(unsubResp.status, 403, 'Unsubmitted student session must be blocked from strengths-report with HTTP 403');
+      const unsubJson = await unsubResp.json();
+      assert.equal(unsubJson.code, 'REPORT_AVAILABLE_AFTER_SUBMISSION');
+
+      // -----------------------------------------------------------------------
+      // C. FERPA Video Playback Access Audit Log on HTTP 206 Streaming
+      // -----------------------------------------------------------------------
+      const rangeResp = await fetch(`${baseUrl}/api/media/clips/elena-640-incident-clip`, {
+        headers: {
+          Range: 'bytes=0-63',
+          'X-Veritas-Actor': 'Dr. Arthur Reynolds',
+          'X-Veritas-Role': 'proctor',
+        },
+      });
+      assert.equal(rangeResp.status, 206);
+      assert.equal((await rangeResp.arrayBuffer()).byteLength, 64);
+
+      const elenaMedia = await fetch(`${baseUrl}/api/sessions/elena-640-demo/media`).then((r) => r.json());
+      assert.ok(Array.isArray(elenaMedia.accessLogs) && elenaMedia.accessLogs.length >= 1);
+      const matchingLog = elenaMedia.accessLogs.find(
+        (l) =>
+          l.clipId === 'elena-640-incident-clip' &&
+          l.accessedBy === 'Dr. Arthur Reynolds' &&
+          l.accessorRole === 'proctor' &&
+          l.rangeHeader === 'bytes=0-63'
+      );
+      assert.ok(
+        matchingLog,
+        `Expected FERPA playback audit log entry for Dr. Arthur Reynolds (bytes=0-63), got: ${JSON.stringify(elenaMedia.accessLogs)}`
+      );
+      assert.match(matchingLog.ipHash, /^[a-f0-9]{64}$/);
+
+      // -----------------------------------------------------------------------
+      // D. Retention Policy CRUD, Legal Hold & Live Purge (sparing held clip & flagged window!)
+      // -----------------------------------------------------------------------
+      const defaultPolicy = await fetch(`${baseUrl}/api/admin/retention-policy`).then((r) => r.json());
+      assert.equal(defaultPolicy.clearedRetentionDays, 30);
+      assert.equal(defaultPolicy.flaggedRetentionDays, 90);
+      assert.equal(defaultPolicy.euAiActArt5Compliant, true);
+      assert.equal(defaultPolicy.emotionInferenceDisabled, true);
+
+      const badPolicyResp = await fetch(`${baseUrl}/api/admin/retention-policy`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearedRetentionDays: 0 }),
+      });
+      assert.equal(badPolicyResp.status, 400, 'Invalid clearedRetentionDays=0 must return HTTP 400');
+
+      const putPolicyResp = await fetch(`${baseUrl}/api/admin/retention-policy`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clearedRetentionDays: 14,
+          flaggedRetentionDays: 120,
+          autoPurgeEnabled: true,
+          autoHoldOnAppeal: true,
+        }),
+      });
+      assert.equal(putPolicyResp.status, 200);
+      const savedPolicy = await putPolicyResp.json();
+      assert.equal(savedPolicy.clearedRetentionDays, 14);
+      assert.equal(savedPolicy.flaggedRetentionDays, 120);
+
+      // Create two clean/cleared sessions and upload synthetic WebM clips to each
+      const unheldSess = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-priya-patel' }),
+      }).then((r) => r.json());
+      const heldSess = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-marcus-chen' }),
+      }).then((r) => r.json());
+      createdSessionDirs.push(unheldSess.id, heldSess.id);
+
+      const clipPayload = buildSyntheticWebmBuffer(384).toString('base64');
+      const unheldUpload = await fetch(
+        `${baseUrl}/api/sessions/${encodeURIComponent(unheldSess.id)}/media/chunks`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clipType: 'incident_clip',
+            source: 'primary_cam',
+            mimeType: 'video/webm',
+            dataBase64: clipPayload,
+            durationSec: 4.0,
+            reason: 'Retention purge test — expired unheld clip',
+          }),
+        }
+      ).then((r) => r.json());
+      const heldUpload = await fetch(
+        `${baseUrl}/api/sessions/${encodeURIComponent(heldSess.id)}/media/chunks`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clipType: 'incident_clip',
+            source: 'primary_cam',
+            mimeType: 'video/webm',
+            dataBase64: clipPayload,
+            durationSec: 4.0,
+            reason: 'Retention purge test — legal-held clip',
+          }),
+        }
+      ).then((r) => r.json());
+
+      const unheldDiskPath = resolveSafeClipPath(unheldUpload.clip.filePath);
+      const heldDiskPath = resolveSafeClipPath(heldUpload.clip.filePath);
+      assert.ok(unheldDiskPath && fs.existsSync(unheldDiskPath), 'Expected unheld clip file on disk');
+      assert.ok(heldDiskPath && fs.existsSync(heldDiskPath), 'Expected held clip file on disk');
+
+      // Enable explicit FERPA Legal Hold on heldSess
+      const holdResp = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(heldSess.id)}/legal-hold`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          legalHold: true,
+          reason: 'Active Southern College Academic Integrity Committee inquiry',
+          actorName: 'Dr. Arthur Reynolds',
+        }),
+      });
+      assert.equal(holdResp.status, 200);
+      const holdJson = await holdResp.json();
+      assert.equal(holdJson.legalHold, true);
+      assert.equal(holdJson.event.eventType, 'legal_hold_updated');
+
+      // Use futureNow = +45 days (> 14d cleared TTL, < 120d flagged TTL so seeded Elena clip stays safely retained!)
+      const futureNowMs = Date.now() + 45 * 24 * 60 * 60 * 1000;
+
+      // 1. Dry-run retention sweep: zero files deleted, classifies unheld as eligible & held as protected
+      const dryRunRes = await fetch(`${baseUrl}/api/admin/retention-purge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true, nowMs: futureNowMs }),
+      }).then((r) => r.json());
+      assert.equal(dryRunRes.dryRun, true);
+      assert.equal(dryRunRes.purgedCount, 0);
+      assert.ok(
+        dryRunRes.eligibleClips.some((c) => c.clipId === unheldUpload.clip.id),
+        'Expected unheld expired clip in dry-run eligibleClips'
+      );
+      assert.ok(
+        dryRunRes.protectedClips.some((c) => c.clipId === heldUpload.clip.id),
+        'Expected legal-held clip in dry-run protectedClips'
+      );
+      assert.equal(fs.existsSync(unheldDiskPath), true, 'Dry run must NOT delete any files from disk');
+
+      // 2. Live retention purge: destroys expired unheld clip, SPARES legal-held clip & retains Elena's flagged clip!
+      const livePurgeRes = await fetch(`${baseUrl}/api/admin/retention-purge`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dryRun: false,
+          nowMs: futureNowMs,
+          actorName: 'Southern College Privacy Officer',
+        }),
+      }).then((r) => r.json());
+      assert.equal(livePurgeRes.dryRun, false);
+      assert.equal(livePurgeRes.purgedCount, 1, `Expected exactly 1 clip purged, got ${livePurgeRes.purgedCount}`);
+      assert.equal(livePurgeRes.purgedClips[0].clipId, unheldUpload.clip.id);
+      assert.equal(fs.existsSync(unheldDiskPath), false, 'Expired unheld clip file must be unlinked from disk');
+      assert.equal(fs.existsSync(heldDiskPath), true, 'Legal-held clip file must be SPARED on disk');
+      assert.ok(
+        livePurgeRes.protectedClips.some((c) => c.clipId === heldUpload.clip.id),
+        'Legal-held clip must remain listed under protectedClips'
+      );
+
+      // Verify DB reflects unheld clip removed + hash-chained retention_media_purged event valid
+      const unheldMediaAfter = await fetch(
+        `${baseUrl}/api/sessions/${encodeURIComponent(unheldSess.id)}/media`
+      ).then((r) => r.json());
+      assert.equal(unheldMediaAfter.clips.length, 0);
+      const unheldChain = await fetch(
+        `${baseUrl}/api/sessions/${encodeURIComponent(unheldSess.id)}/verify-chain`
+      ).then((r) => r.json());
+      assert.equal(unheldChain.valid, true, 'Audit chain on purged session must remain valid');
+
+      // Verify legal-held clip still streams cleanly via HTTP 206 & Elena's seeded clip is still intact
+      const heldStreamAfter = await fetch(`${baseUrl}${heldUpload.streamUrl}`, {
+        headers: { Range: 'bytes=0-31' },
+      });
+      assert.equal(heldStreamAfter.status, 206);
+      assert.equal((await heldStreamAfter.arrayBuffer()).byteLength, 32);
+
+      const elenaStreamAfter = await fetch(`${baseUrl}/api/media/clips/elena-640-incident-clip`, {
+        headers: { Range: 'bytes=0-15' },
+      });
+      assert.equal(elenaStreamAfter.status, 206, 'Seeded Elena clip within 120d flagged TTL must remain untouched');
+      await elenaStreamAfter.arrayBuffer();
+    } finally {
+      await srv.close({ closeDatabase: true });
+      for (const sid of createdSessionDirs) {
+        const dir = path.resolve(RECORDINGS_DIR, sid);
+        if (fs.existsSync(dir)) {
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+});
+
 
 
 

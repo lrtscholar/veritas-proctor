@@ -28,9 +28,338 @@ import {
   shuffleQuestionsForSession,
   resolveCanonicalOption,
 } from '../services/shuffler.js';
-import { generateId, generateLeaseToken, sha256Hex } from '../services/crypto.js';
+import {
+  generateId,
+  generateLeaseToken,
+  sha256Hex,
+  timingSafeEqualStr,
+} from '../services/crypto.js';
 import { adjudicateSession } from '../services/llmAdjudicator.js';
 import { analyzeBehavioralTelemetry } from '../services/behavioralAnalytics.js';
+
+export const RECOVERY_BUNDLE_FORMAT = 'veritas-recovery-v1';
+export const RECOVERY_PBKDF2_ITERATIONS = 100_000;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function inferMbaCompetencyDomain(topic = '', course = '') {
+  const text = String(topic || '').toLowerCase();
+  if (/(dcf|spreadsheet|mini-model|financial model)/i.test(text)) {
+    return 'Financial Modeling';
+  }
+  if (/(option|put-call|derivative|black-scholes|hedg)/i.test(text)) {
+    return 'Options & Derivatives';
+  }
+  if (/(wacc|capm|beta|modigliani|tax shield|capital structure|valuation|free cash flow|fcff|accretion|dilution)/i.test(text)) {
+    return 'Valuation & WACC';
+  }
+  if (/(npv|irr|capital rationing|capital budgeting|capital allocation|dividend|payback)/i.test(text)) {
+    return 'Capital Budgeting';
+  }
+  if (/(porter|vrio|blue ocean|vertical integration|platform|bcg|synergy|disruptive|moat|strategy|competitive)/i.test(text)) {
+    return 'Competitive Strategy';
+  }
+  if (/(cournot|bertrand|elasticity|lerner|nash|adverse selection|moral hazard|principal-agent|tariff|price discrimination|marginal revenue)/i.test(text)) {
+    return 'Managerial Economics';
+  }
+  if (/(governance|esg|fiduciary|caremark|ethics|board memo)/i.test(text)) {
+    return 'Executive Governance';
+  }
+  return course ? String(course) : 'MBA Core Competency';
+}
+
+function buildStudyRecommendation(entry) {
+  const topic = entry.topic;
+  const domain = entry.domain;
+  const studentPct = entry.studentScorePercent;
+  const cohortPct = entry.cohortMeanPercent;
+  const delta = entry.deltaVsCohort;
+
+  let guidance;
+  if (/wacc|beta|modigliani|valuation|accretion/i.test(topic)) {
+    guidance =
+      `Review ${topic}: practice Hamada unlevering/relevering formulas, after-tax debt weighting, and tax-shield valuation mechanics with worked Southern College MBA cases.`;
+  } else if (/npv|irr|rationing|dividend|capital/i.test(topic)) {
+    guidance =
+      `Review ${topic}: drill crossover-rate comparisons, incremental IRR analysis, profitability index rankings under capital constraints, and cash-flow timing sensitivity.`;
+  } else if (/option|put-call|derivative/i.test(topic)) {
+    guidance =
+      `Review ${topic}: reconstruct put-call parity replication portfolios (C + PV(K) = P + S) and work through arbitrage-free pricing problem sets.`;
+  } else if (/fcf|dcf|model|spreadsheet/i.test(topic)) {
+    guidance =
+      `Review ${topic}: verify EBITDA-to-Unlevered-FCF bridge formulas, working-capital signs, and dynamic cell-reference audits in multi-year DCF models.`;
+  } else if (/porter|vrio|blue ocean|vertical|platform|bcg|synergy|disruptive|moat/i.test(topic)) {
+    guidance =
+      `Review ${topic}: map industry structure and firm-level resource asymmetry using structured MBA case frameworks and competitive-response drills.`;
+  } else if (/cournot|bertrand|elasticity|lerner|nash|adverse|moral hazard|tariff|discrimination|marginal/i.test(topic)) {
+    guidance =
+      `Review ${topic}: derive best-response curves, markup/elasticity identities, and incentive-compatibility constraints step by step.`;
+  } else {
+    guidance =
+      `Prioritize targeted concept review and timed practice problems in ${topic} (${domain}) to raise mastery above the 80% MBA benchmark.`;
+  }
+
+  const comparisonNote =
+    cohortPct !== null && delta !== null
+      ? ` You scored ${studentPct}% vs. the Southern College cohort mean of ${cohortPct}% (${delta >= 0 ? '+' : ''}${delta} pts).`
+      : ` You scored ${studentPct}% on this competency.`;
+
+  return {
+    topic,
+    domain,
+    priority: entry.classification === 'opportunity' ? 'high' : 'medium',
+    classification: entry.classification,
+    studentScorePercent: studentPct,
+    cohortMeanPercent: cohortPct,
+    deltaVsCohort: delta,
+    recommendation: `${guidance}${comparisonNote}`,
+  };
+}
+
+function decodeStrictBase64(b64, fieldName) {
+  if (typeof b64 !== 'string' || !b64.trim()) {
+    const err = new Error(`${fieldName} must be a non-empty base64 string.`);
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+  const cleaned = b64.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned) || cleaned.length % 4 === 1) {
+    const err = new Error(`Malformed base64 encoding in ${fieldName}.`);
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+  const buf = Buffer.from(cleaned, 'base64');
+  if (buf.length === 0) {
+    const err = new Error(`${fieldName} decoded to an empty buffer.`);
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+function buildRecoveryPassphraseCandidates(sessionId, studentIdCode) {
+  const sid = String(sessionId || '').trim();
+  const sc = String(studentIdCode || '').trim();
+  return [
+    `${RECOVERY_BUNDLE_FORMAT}::${sid}::${sc}`,
+    `${RECOVERY_BUNDLE_FORMAT}:${sid}:${sc}`,
+    `${sid}:${sc}`,
+    `${sid}::${sc}`,
+  ];
+}
+
+async function deriveRecoveryAesKey(passphrase, saltBytes, iterations, usages) {
+  const subtle = globalThis.crypto.subtle;
+  const keyMaterial = await subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+  return subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+
+/**
+ * Encrypts an offline exam recovery payload using WebCrypto PBKDF2-SHA256 + AES-256-GCM
+ * (`format: 'veritas-recovery-v1'`). Used by offline recovery clients and integration verification.
+ */
+export async function encryptRecoveryBundle({
+  sessionId,
+  studentIdCode,
+  payload,
+  iterations = RECOVERY_PBKDF2_ITERATIONS,
+}) {
+  const subtle = globalThis.crypto.subtle;
+  const plaintext = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const plaintextBytes = new TextEncoder().encode(plaintext);
+  const payloadSha256 = sha256Hex(plaintext);
+
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(salt);
+  globalThis.crypto.getRandomValues(iv);
+
+  const passphrase = buildRecoveryPassphraseCandidates(sessionId, studentIdCode)[0];
+  const aesKey = await deriveRecoveryAesKey(passphrase, salt, iterations, ['encrypt']);
+  const ciphertextBuffer = await subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    aesKey,
+    plaintextBytes
+  );
+
+  return {
+    format: RECOVERY_BUNDLE_FORMAT,
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    cipher: 'AES-256-GCM',
+    saltBase64: Buffer.from(salt).toString('base64'),
+    ivBase64: Buffer.from(iv).toString('base64'),
+    ciphertextBase64: Buffer.from(ciphertextBuffer).toString('base64'),
+    payloadSha256,
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Decrypts and cryptographically verifies an AES-256-GCM `.veritas.json` recovery bundle
+ * using authoritative server-side `(sessionId, studentIdCode)` PBKDF2-SHA256 key derivation.
+ */
+export async function decryptRecoveryBundle({ bundle, sessionId, studentIdCode }) {
+  if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+    const err = new Error('Recovery bundle must be a valid JSON object.');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+
+  if (bundle.format !== RECOVERY_BUNDLE_FORMAT) {
+    const err = new Error(
+      `Unsupported recovery bundle format "${bundle.format || 'missing'}". Expected "${RECOVERY_BUNDLE_FORMAT}".`
+    );
+    err.status = 400;
+    err.code = 'UNSUPPORTED_BUNDLE_FORMAT';
+    throw err;
+  }
+
+  const providedSha = String(bundle.payloadSha256 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(providedSha)) {
+    const err = new Error('Recovery bundle payloadSha256 must be a valid 64-character hex SHA-256 digest.');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+
+  const saltBytes = decodeStrictBase64(bundle.saltBase64, 'saltBase64');
+  const ivBytes = decodeStrictBase64(bundle.ivBase64, 'ivBase64');
+  const ciphertextBytes = decodeStrictBase64(bundle.ciphertextBase64, 'ciphertextBase64');
+
+  if (saltBytes.length < 8 || saltBytes.length > 128) {
+    const err = new Error('Invalid recovery bundle salt length.');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+  if (ivBytes.length < 8 || ivBytes.length > 64) {
+    const err = new Error('Invalid recovery bundle AES-GCM IV length.');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+  if (ciphertextBytes.length < 16) {
+    const err = new Error('Recovery bundle ciphertext is truncated or missing AES-GCM auth tag.');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+
+  const rawIterations =
+    bundle.iterations ??
+    bundle.kdfIterations ??
+    (bundle.kdf && typeof bundle.kdf === 'object' ? bundle.kdf.iterations : undefined) ??
+    RECOVERY_PBKDF2_ITERATIONS;
+  const iterations = Number(rawIterations);
+  if (!Number.isInteger(iterations) || iterations < 1000 || iterations > 300_000) {
+    const err = new Error('Recovery bundle PBKDF2 iteration count is out of permitted range (1,000–300,000).');
+    err.status = 400;
+    err.code = 'INVALID_RECOVERY_BUNDLE';
+    throw err;
+  }
+
+  const subtle = globalThis.crypto.subtle;
+  const candidates = buildRecoveryPassphraseCandidates(sessionId, studentIdCode);
+  let decryptedBuffer = null;
+
+  for (const passphrase of candidates) {
+    try {
+      const aesKey = await deriveRecoveryAesKey(passphrase, saltBytes, iterations, ['decrypt']);
+      decryptedBuffer = await subtle.decrypt(
+        { name: 'AES-GCM', iv: ivBytes },
+        aesKey,
+        ciphertextBytes
+      );
+      break;
+    } catch {
+      // Wrong key or tampered ciphertext; try next canonical encoding if any
+    }
+  }
+
+  if (!decryptedBuffer) {
+    const err = new Error(
+      'Unable to decrypt recovery bundle: ciphertext is tampered or does not belong to this student and session.'
+    );
+    err.status = 401;
+    err.code = 'RECOVERY_DECRYPTION_FAILED';
+    throw err;
+  }
+
+  let plaintextUtf8;
+  try {
+    plaintextUtf8 = new TextDecoder('utf-8', { fatal: true }).decode(decryptedBuffer);
+  } catch {
+    const err = new Error('Decrypted recovery payload is not valid UTF-8.');
+    err.status = 400;
+    err.code = 'RECOVERY_INVALID_PAYLOAD';
+    throw err;
+  }
+
+  const actualSha256 = sha256Hex(plaintextUtf8);
+  if (!timingSafeEqualStr(actualSha256, providedSha)) {
+    const err = new Error('Decrypted recovery payload failed SHA-256 integrity verification.');
+    err.status = 400;
+    err.code = 'RECOVERY_INTEGRITY_MISMATCH';
+    throw err;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(plaintextUtf8);
+  } catch {
+    const err = new Error('Decrypted recovery payload is not valid JSON.');
+    err.status = 400;
+    err.code = 'RECOVERY_INVALID_PAYLOAD';
+    throw err;
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    const err = new Error('Decrypted recovery payload must be a JSON object.');
+    err.status = 400;
+    err.code = 'RECOVERY_INVALID_PAYLOAD';
+    throw err;
+  }
+
+  return { payload, plaintextUtf8, payloadSha256: actualSha256 };
+}
+
+function isStoredAnswerMissing(existingVal) {
+  if (existingVal === undefined || existingVal === null || existingVal === '') {
+    return true;
+  }
+  if (typeof existingVal === 'object') {
+    if (existingVal.type === 'essay') {
+      return !String(existingVal.text || '').trim();
+    }
+    if (existingVal.type === 'spreadsheet') {
+      const cells = existingVal.cells || existingVal.spreadsheetCells || {};
+      return Object.keys(cells).length === 0;
+    }
+  }
+  return false;
+}
 
 const SEVERITY_TRUST_DECAY = {
   info: 0,
@@ -362,6 +691,588 @@ export function createSessionsRouter(wsHub) {
         serverClock,
         auditChain,
         presence: wsHub ? wsHub.getPresence(session.id) : null,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  /**
+   * GET /api/sessions/:id/strengths-report
+   * ExamSoft-style Student Strengths & Opportunities Competency Report.
+   * Groups exam questions by MBA topic/competency, compares student mastery %
+   * against the Southern College cohort mean %, classifies strengths (>=80%),
+   * proficient (65-79%), and opportunities (<65%), and emits tailored MBA study
+   * recommendations with ZERO answer-key leakage.
+   */
+  router.get('/:id/strengths-report', (req, res) => {
+    const session = getSessionById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ error: `Session "${req.params.id}" not found.` });
+    }
+
+    const exam = getExamById(session.examId);
+    if (!exam) {
+      return res.status(404).json({ error: 'Associated exam not found.' });
+    }
+
+    const isStudent = String(req.query.role || '').toLowerCase() === 'student';
+    if (isStudent && session.status !== 'submitted' && session.status !== 'terminated') {
+      return res.status(403).json({
+        code: 'REPORT_AVAILABLE_AFTER_SUBMISSION',
+        error:
+          'Student Strengths & Opportunities competency report is available only after exam submission.',
+      });
+    }
+
+    const user = getUserById(session.userId);
+    const questions = Array.isArray(exam.questions) ? exam.questions : [];
+    const allHaveMaxPoints =
+      questions.length > 0 && questions.every((q) => Number(q?.maxPoints) > 0);
+
+    const scoreBreakdownForSession = (sess) => {
+      const mergedRubric = {
+        ...(sess.onboarding?.rubricGrades || {}),
+        ...(sess.rubricGrades || {}),
+      };
+      return gradeExamSession({
+        exam,
+        answers: sess.answers || {},
+        questionTimings: sess.questionTimings || {},
+        rubricGrades: mergedRubric,
+      });
+    };
+
+    const studentGrading = scoreBreakdownForSession(session);
+    const studentByQid = new Map(
+      studentGrading.questionBreakdown.map((item) => [item.questionId, item])
+    );
+
+    const cohortSessions = listSessions({ examId: exam.id }).filter(
+      (s) => s.status === 'submitted' || Object.keys(s.answers || {}).length > 0
+    );
+    const cohortGradings = cohortSessions.map((cs) => {
+      const g = cs.id === session.id ? studentGrading : scoreBreakdownForSession(cs);
+      const overallPct =
+        cs.scorePercent !== null && cs.scorePercent !== undefined
+          ? Number(cs.scorePercent)
+          : g.scorePercent;
+      return {
+        sessionId: cs.id,
+        overallPct,
+        byQid: new Map(g.questionBreakdown.map((item) => [item.questionId, item])),
+      };
+    });
+
+    // Preserve deterministic topic ordering based on first appearance in exam
+    const topicGroups = new Map();
+    for (const q of questions) {
+      const topic = String(q.topic || q.competency || 'MBA Core Competency').trim();
+      if (!topicGroups.has(topic)) {
+        topicGroups.set(topic, []);
+      }
+      topicGroups.get(topic).push(q);
+    }
+
+    const computeTopicScoreFromMap = (topicQuestions, breakdownMap) => {
+      let earnedWeight = 0;
+      let gradedWeight = 0;
+      let gradedQuestionCount = 0;
+      let pendingManualCount = 0;
+      let dwellSum = 0;
+      let dwellCount = 0;
+
+      for (const q of topicQuestions) {
+        const weight = allHaveMaxPoints ? Number(q.maxPoints) : 1;
+        const b = breakdownMap.get(q.id);
+        if (!b) continue;
+
+        if (Number.isFinite(Number(b.dwellMs)) && Number(b.dwellMs) > 0) {
+          dwellSum += Number(b.dwellMs);
+          dwellCount += 1;
+        }
+
+        if (b.pendingManualReview) {
+          pendingManualCount += 1;
+          continue;
+        }
+
+        gradedQuestionCount += 1;
+        gradedWeight += weight;
+
+        if (b.type === 'spreadsheet') {
+          earnedWeight += Math.max(0, Math.min(1, Number(b.fractionCorrect || 0))) * weight;
+        } else if (b.type === 'essay') {
+          const maxPts = Number(b.maxPoints || weight);
+          const frac = maxPts > 0 ? Number(b.earnedPoints || 0) / maxPts : 0;
+          earnedWeight += Math.max(0, Math.min(1, frac)) * weight;
+        } else if (b.isCorrect) {
+          earnedWeight += weight;
+        }
+      }
+
+      const scorePercent =
+        gradedWeight > 0 ? Number(((earnedWeight / gradedWeight) * 100).toFixed(1)) : null;
+      const avgDwellMs = dwellCount > 0 ? Math.round(dwellSum / dwellCount) : null;
+
+      return {
+        scorePercent,
+        gradedQuestionCount,
+        pendingManualCount,
+        avgDwellMs,
+      };
+    };
+
+    const competencyBreakdown = [];
+    for (const [topic, topicQuestions] of topicGroups.entries()) {
+      const studentTopic = computeTopicScoreFromMap(topicQuestions, studentByQid);
+
+      const cohortTopicScores = [];
+      for (const cg of cohortGradings) {
+        const resTopic = computeTopicScoreFromMap(topicQuestions, cg.byQid);
+        if (resTopic.scorePercent !== null) {
+          cohortTopicScores.push(resTopic.scorePercent);
+        }
+      }
+
+      const cohortMeanPercent =
+        cohortTopicScores.length > 0
+          ? Number(
+              (
+                cohortTopicScores.reduce((sum, v) => sum + v, 0) /
+                cohortTopicScores.length
+              ).toFixed(1)
+            )
+          : null;
+
+      const studentScorePercent = studentTopic.scorePercent;
+      const deltaVsCohort =
+        studentScorePercent !== null && cohortMeanPercent !== null
+          ? Number((studentScorePercent - cohortMeanPercent).toFixed(1))
+          : null;
+
+      let classification = 'pending_review';
+      if (studentScorePercent !== null) {
+        if (studentScorePercent >= 80) {
+          classification = 'strength';
+        } else if (studentScorePercent >= 65) {
+          classification = 'proficient';
+        } else {
+          classification = 'opportunity';
+        }
+      }
+
+      competencyBreakdown.push({
+        topic,
+        competency: topic,
+        domain: inferMbaCompetencyDomain(topic, exam.course),
+        questionCount: topicQuestions.length,
+        gradedQuestionCount: studentTopic.gradedQuestionCount,
+        pendingManualCount: studentTopic.pendingManualCount,
+        studentScorePercent,
+        cohortMeanPercent,
+        deltaVsCohort,
+        classification,
+        avgDwellMs: studentTopic.avgDwellMs,
+        cohortSampleSize: cohortTopicScores.length,
+      });
+    }
+
+    const strengths = competencyBreakdown
+      .filter((c) => c.classification === 'strength')
+      .sort(
+        (a, b) =>
+          (b.studentScorePercent ?? 0) - (a.studentScorePercent ?? 0) ||
+          (b.deltaVsCohort ?? 0) - (a.deltaVsCohort ?? 0)
+      );
+
+    const proficient = competencyBreakdown
+      .filter((c) => c.classification === 'proficient')
+      .sort((a, b) => (b.studentScorePercent ?? 0) - (a.studentScorePercent ?? 0));
+
+    const opportunities = competencyBreakdown
+      .filter((c) => c.classification === 'opportunity')
+      .sort(
+        (a, b) =>
+          (a.studentScorePercent ?? 0) - (b.studentScorePercent ?? 0) ||
+          (a.deltaVsCohort ?? 0) - (b.deltaVsCohort ?? 0)
+      );
+
+    const studyRecommendations = [];
+    for (const opp of opportunities) {
+      studyRecommendations.push(buildStudyRecommendation(opp));
+    }
+    for (const prof of proficient) {
+      if (prof.deltaVsCohort === null || prof.deltaVsCohort < 0 || opportunities.length === 0) {
+        studyRecommendations.push(buildStudyRecommendation(prof));
+      }
+    }
+    if (studyRecommendations.length === 0 && strengths.length > 0) {
+      studyRecommendations.push({
+        topic: strengths[0].topic,
+        domain: strengths[0].domain,
+        priority: 'low',
+        classification: 'strength',
+        studentScorePercent: strengths[0].studentScorePercent,
+        cohortMeanPercent: strengths[0].cohortMeanPercent,
+        deltaVsCohort: strengths[0].deltaVsCohort,
+        recommendation:
+          `Outstanding mastery across all assessed MBA competencies. Consolidate your edge in ${strengths[0].domain} with advanced multi-period executive case syntheses.`,
+      });
+    }
+
+    const overallScorePercent =
+      session.scorePercent !== null && session.scorePercent !== undefined
+        ? Number(session.scorePercent)
+        : studentGrading.scorePercent;
+
+    const cohortOverallMeanPercent =
+      cohortGradings.length > 0
+        ? Number(
+            (
+              cohortGradings.reduce((sum, cg) => sum + cg.overallPct, 0) /
+              cohortGradings.length
+            ).toFixed(1)
+          )
+        : null;
+
+    const overallDeltaVsCohort =
+      cohortOverallMeanPercent !== null
+        ? Number((overallScorePercent - cohortOverallMeanPercent).toFixed(1))
+        : null;
+
+    return res.json({
+      sessionId: session.id,
+      status: session.status,
+      answerKeyRedacted: true,
+      generatedAt: new Date().toISOString(),
+      exam: {
+        id: exam.id,
+        code: exam.code,
+        title: exam.title,
+        course: exam.course,
+        instructor: exam.instructor,
+        questionCount: questions.length,
+      },
+      student: user
+        ? {
+            id: user.id,
+            name: user.name,
+            studentIdCode: user.studentIdCode,
+            program: user.program,
+          }
+        : null,
+      overallScorePercent,
+      cohortOverallMeanPercent,
+      overallDeltaVsCohort,
+      cohortSampleSize: cohortGradings.length,
+      pendingManualCount: studentGrading.pendingManualCount,
+      strengths,
+      proficient,
+      opportunities,
+      studyRecommendations,
+      competencyBreakdown,
+    });
+  });
+
+  /**
+   * POST /api/sessions/:id/recover-bundle
+   * Decrypts and validates an AES-256-GCM `.veritas.json` offline recovery bundle
+   * (`format: 'veritas-recovery-v1'`) using PBKDF2-SHA256 derived server-side from
+   * the authoritative `(session.id, user.studentIdCode)`, merges any missing answers
+   * and question timings safely, and records a hash-chained `offline_recovery_bundle_imported`
+   * audit event.
+   */
+  router.post('/:id/recover-bundle', async (req, res, next) => {
+    try {
+      const session = getSessionById(req.params.id);
+      if (!session) {
+        return res.status(404).json({ error: `Session "${req.params.id}" not found.` });
+      }
+      if (session.status === 'terminated') {
+        return res.status(409).json({
+          error: 'Cannot import an offline recovery bundle into a terminated examination session.',
+        });
+      }
+
+      const user = getUserById(session.userId);
+      if (!user) {
+        return res.status(404).json({ error: 'Associated candidate account not found.' });
+      }
+      const exam = getExamById(session.examId);
+
+      let rawBundle =
+        req.body?.bundle !== undefined
+          ? req.body.bundle
+          : req.body?.bundleJson !== undefined
+          ? req.body.bundleJson
+          : req.body;
+
+      if (typeof rawBundle === 'string') {
+        try {
+          rawBundle = JSON.parse(rawBundle);
+        } catch {
+          return res.status(400).json({
+            code: 'INVALID_RECOVERY_BUNDLE',
+            error: 'Recovery bundle string is not valid JSON.',
+          });
+        }
+      }
+
+      const authoritativeStudentCode = String(user.studentIdCode || user.id).trim();
+      let decrypted;
+      try {
+        decrypted = await decryptRecoveryBundle({
+          bundle: rawBundle,
+          sessionId: session.id,
+          studentIdCode: authoritativeStudentCode,
+        });
+      } catch (cryptoErr) {
+        const status = cryptoErr.status || 400;
+        return res.status(status).json({
+          code: cryptoErr.code || 'RECOVERY_DECRYPTION_FAILED',
+          error: cryptoErr.message || 'Failed to decrypt or verify recovery bundle.',
+        });
+      }
+
+      const { payload, payloadSha256 } = decrypted;
+
+      if (rawBundle.sessionId && String(rawBundle.sessionId).trim() !== String(session.id)) {
+        return res.status(401).json({
+          code: 'RECOVERY_SESSION_MISMATCH',
+          error: 'Recovery bundle envelope sessionId does not match this examination session.',
+        });
+      }
+
+      if (payload.sessionId && String(payload.sessionId).trim() !== String(session.id)) {
+        return res.status(401).json({
+          code: 'RECOVERY_SESSION_MISMATCH',
+          error: 'Decrypted recovery bundle belongs to a different examination session.',
+        });
+      }
+
+      const envelopeStudentCode = rawBundle.studentCode ?? rawBundle.studentIdCode;
+      if (
+        envelopeStudentCode &&
+        user.studentIdCode &&
+        String(envelopeStudentCode).trim().toUpperCase() !==
+          String(user.studentIdCode).trim().toUpperCase()
+      ) {
+        return res.status(401).json({
+          code: 'RECOVERY_STUDENT_MISMATCH',
+          error: 'Recovery bundle envelope studentCode does not match this candidate.',
+        });
+      }
+
+      const payloadStudentCode = payload.studentCode ?? payload.studentIdCode;
+      if (
+        payloadStudentCode &&
+        user.studentIdCode &&
+        String(payloadStudentCode).trim().toUpperCase() !==
+          String(user.studentIdCode).trim().toUpperCase()
+      ) {
+        return res.status(401).json({
+          code: 'RECOVERY_STUDENT_MISMATCH',
+          error: 'Decrypted recovery bundle belongs to a different candidate.',
+        });
+      }
+
+      if (
+        rawBundle.examId !== undefined &&
+        rawBundle.examId !== null &&
+        payload.examId !== undefined &&
+        payload.examId !== null &&
+        String(rawBundle.examId) !== String(payload.examId)
+      ) {
+        return res.status(400).json({
+          code: 'RECOVERY_INTEGRITY_MISMATCH',
+          error: 'Recovery bundle envelope examId does not match decrypted payload.',
+        });
+      }
+
+      const examQuestionById = new Map(
+        (exam?.questions || []).map((q) => [q.id, q])
+      );
+
+      // Collect candidate answers & timings from payload.answers, payload.questionTimings, and optional queuedItems
+      const incomingAnswers = {};
+      const incomingTimings = {};
+
+      if (payload.answers && typeof payload.answers === 'object' && !Array.isArray(payload.answers)) {
+        for (const [qId, val] of Object.entries(payload.answers)) {
+          if (!FORBIDDEN_KEYS.has(qId) && val !== undefined && val !== null) {
+            incomingAnswers[qId] = val;
+          }
+        }
+      }
+
+      const rawTimings = payload.questionTimings || payload.timings;
+      if (rawTimings && typeof rawTimings === 'object' && !Array.isArray(rawTimings)) {
+        for (const [qId, val] of Object.entries(rawTimings)) {
+          if (!FORBIDDEN_KEYS.has(qId)) {
+            incomingTimings[qId] = val;
+          }
+        }
+      }
+
+      if (Array.isArray(payload.queuedItems)) {
+        for (const item of payload.queuedItems) {
+          if (!item || item.kind !== 'answer' || !item.payload) continue;
+          const p = item.payload;
+          const qId = p.questionId || p.question_id;
+          if (!qId || FORBIDDEN_KEYS.has(String(qId))) continue;
+          if (incomingAnswers[qId] === undefined) {
+            if (p.selectedOption !== undefined) incomingAnswers[qId] = Number(p.selectedOption);
+            else if (p.essayText !== undefined) {
+              const txt = String(p.essayText);
+              incomingAnswers[qId] = {
+                type: 'essay',
+                text: txt,
+                wordCount: txt.trim() ? txt.trim().split(/\s+/).filter(Boolean).length : 0,
+                forensics: p.essayForensics || {},
+              };
+            } else if (p.spreadsheetCells !== undefined) {
+              incomingAnswers[qId] = {
+                type: 'spreadsheet',
+                cells: p.spreadsheetCells,
+                computedValues: p.computedValues || {},
+              };
+            }
+          }
+          const dMs = Number(p.dwellMs ?? p.dwell_ms);
+          if (Number.isFinite(dMs) && dMs > 0 && incomingTimings[qId] === undefined) {
+            incomingTimings[qId] = dMs;
+          }
+        }
+      }
+
+      const mergedAnswers = { ...(session.answers || {}) };
+      const mergedTimings = { ...(session.questionTimings || {}) };
+      const recoveredQuestionIds = [];
+      let recoveredTimingCount = 0;
+
+      for (const [qId, incomingVal] of Object.entries(incomingAnswers)) {
+        if (FORBIDDEN_KEYS.has(qId) || isStoredAnswerMissing(incomingVal)) continue;
+        if (examQuestionById.size > 0 && !examQuestionById.has(qId)) continue;
+
+        if (isStoredAnswerMissing(mergedAnswers[qId])) {
+          let normalizedVal = incomingVal;
+          const examQuestion = examQuestionById.get(qId);
+
+          if (
+            normalizedVal &&
+            typeof normalizedVal === 'object' &&
+            normalizedVal.type === 'spreadsheet' &&
+            examQuestion?.spreadsheetSpec
+          ) {
+            const cells = normalizedVal.cells || normalizedVal.spreadsheetCells || {};
+            const computedValues = evaluateSpreadsheetGrid(
+              examQuestion.spreadsheetSpec,
+              cells,
+              normalizedVal.computedValues || {}
+            );
+            normalizedVal = {
+              ...normalizedVal,
+              type: 'spreadsheet',
+              cells,
+              computedValues,
+            };
+          } else if (
+            normalizedVal &&
+            typeof normalizedVal === 'object' &&
+            normalizedVal.type === 'essay'
+          ) {
+            const text = String(normalizedVal.text || '');
+            normalizedVal = {
+              ...normalizedVal,
+              type: 'essay',
+              text,
+              wordCount:
+                Number.isFinite(Number(normalizedVal.wordCount))
+                  ? Number(normalizedVal.wordCount)
+                  : text.trim()
+                  ? text.trim().split(/\s+/).filter(Boolean).length
+                  : 0,
+            };
+          }
+
+          mergedAnswers[qId] = normalizedVal;
+          recoveredQuestionIds.push(qId);
+        }
+      }
+
+      for (const [qId, rawMs] of Object.entries(incomingTimings)) {
+        if (FORBIDDEN_KEYS.has(qId)) continue;
+        if (examQuestionById.size > 0 && !examQuestionById.has(qId)) continue;
+        const ms = Number(rawMs);
+        if (Number.isFinite(ms) && ms > 0 && (!mergedTimings[qId] || Number(mergedTimings[qId]) <= 0)) {
+          mergedTimings[qId] = Math.round(ms);
+          recoveredTimingCount += 1;
+        }
+      }
+
+      let scorePatch = {};
+      if (session.status === 'submitted' && exam && recoveredQuestionIds.length > 0) {
+        const mergedRubricGrades = {
+          ...(session.onboarding?.rubricGrades || {}),
+          ...(session.rubricGrades || {}),
+        };
+        const regraded = gradeExamSession({
+          exam,
+          answers: mergedAnswers,
+          questionTimings: mergedTimings,
+          rubricGrades: mergedRubricGrades,
+        });
+        scorePatch = { scorePercent: regraded.scorePercent };
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedSession = updateSession(session.id, {
+        answers: mergedAnswers,
+        questionTimings: mergedTimings,
+        ...scorePatch,
+      });
+
+      const event = createEvent({
+        sessionId: session.id,
+        timestamp: nowIso,
+        source: 'browser',
+        eventType: 'offline_recovery_bundle_imported',
+        severity: 'info',
+        confidence: 1.0,
+        description: `Imported AES-256-GCM encrypted offline recovery bundle: merged ${recoveredQuestionIds.length} missing answer(s) and ${recoveredTimingCount} timing record(s) (SHA-256 verified).`,
+        metadata: {
+          format: rawBundle.format,
+          payloadSha256,
+          recoveredAnswerCount: recoveredQuestionIds.length,
+          recoveredQuestionIds,
+          recoveredTimingCount,
+          pendingEventsCount: Array.isArray(payload.pendingEvents) ? payload.pendingEvents.length : 0,
+          totalAnswersAfterMerge: Object.keys(mergedAnswers).length,
+          bundleExportedAt:
+            rawBundle.exportedAt || rawBundle.createdAt || payload.exportedAt || payload.createdAt || null,
+        },
+      });
+
+      wsHub?.broadcastToProctors(session.id, {
+        type: 'session_updated',
+        sessionId: session.id,
+        payload: {
+          session: updatedSession,
+          recoveredAnswerCount: recoveredQuestionIds.length,
+          event,
+        },
+        timestamp: nowIso,
+      });
+
+      return res.json({
+        recovered: true,
+        recoveredAnswerCount: recoveredQuestionIds.length,
+        recoveredQuestionIds,
+        recoveredTimingCount,
+        payloadSha256,
+        session: updatedSession,
+        event,
       });
     } catch (err) {
       return next(err);

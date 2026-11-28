@@ -48,6 +48,10 @@ import {
   Film,
   ZoomIn,
   Image as ImageIcon,
+  Lock,
+  Unlock,
+  Upload,
+  History,
 } from 'lucide-react';
 import {
   TEMPORAL_RISK_CLASSES,
@@ -200,11 +204,17 @@ export default function ProctorDashboard({ currentUser }) {
     sessionId: null,
     clips: [],
     snapshots: [],
+    accessLogs: [],
+    legalHold: false,
+    legalHoldReason: null,
     totalSizeBytes: 0,
     totalDurationSec: 0,
   });
   const [mediaLoading, setMediaLoading] = useState(false);
   const [activeClipId, setActiveClipId] = useState('');
+  const [legalHoldBusy, setLegalHoldBusy] = useState(false);
+  const [recoveryImporting, setRecoveryImporting] = useState(false);
+  const [recoveryImportResult, setRecoveryImportResult] = useState(null);
   const [behavioralReport, setBehavioralReport] = useState(null);
   const [behavioralLoading, setBehavioralLoading] = useState(false);
   const [chainVerification, setChainVerification] = useState(null);
@@ -222,6 +232,7 @@ export default function ProctorDashboard({ currentUser }) {
   const [psychoLoading, setPsychoLoading] = useState(false);
 
   const socketRef = useRef(null);
+  const recoveryFileInputRef = useRef(null);
   const chatSessionRef = useRef(null);
   const selectedSessionIdRef = useRef(initialParams.sessionId);
   const seededSnapHydratedRef = useRef(false);
@@ -354,10 +365,19 @@ export default function ProctorDashboard({ currentUser }) {
     }
   }, []);
 
-  // Fetch v6.0 Recorded Video Clips & Real-Time Annotated Evidence Snapshots
+  // Fetch v6.0/v7.0 Recorded Video Clips, Real-Time Annotated Snapshots, Legal Hold & FERPA Access Logs
   const loadSessionMedia = useCallback(async (sid, { silent = false } = {}) => {
     if (!sid) {
-      setSessionMedia({ sessionId: null, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+      setSessionMedia({
+        sessionId: null,
+        clips: [],
+        snapshots: [],
+        accessLogs: [],
+        legalHold: false,
+        legalHoldReason: null,
+        totalSizeBytes: 0,
+        totalDurationSec: 0,
+      });
       setActiveClipId('');
       return;
     }
@@ -366,10 +386,14 @@ export default function ProctorDashboard({ currentUser }) {
       const media = await api.get(`/api/sessions/${encodeURIComponent(sid)}/media`);
       const clips = Array.isArray(media?.clips) ? media.clips : [];
       const snapshots = Array.isArray(media?.snapshots) ? media.snapshots : [];
+      const accessLogs = Array.isArray(media?.accessLogs) ? media.accessLogs : [];
       setSessionMedia({
         sessionId: media?.sessionId || sid,
         clips,
         snapshots,
+        accessLogs,
+        legalHold: Boolean(media?.legalHold),
+        legalHoldReason: media?.legalHoldReason || null,
         totalSizeBytes: Number(media?.totalSizeBytes || 0),
         totalDurationSec: Number(media?.totalDurationSec || 0),
       });
@@ -378,7 +402,16 @@ export default function ProctorDashboard({ currentUser }) {
       );
     } catch {
       if (!silent) {
-        setSessionMedia({ sessionId: sid, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+        setSessionMedia({
+          sessionId: sid,
+          clips: [],
+          snapshots: [],
+          accessLogs: [],
+          legalHold: false,
+          legalHoldReason: null,
+          totalSizeBytes: 0,
+          totalDurationSec: 0,
+        });
         setActiveClipId('');
       }
     } finally {
@@ -554,6 +587,23 @@ export default function ProctorDashboard({ currentUser }) {
       setSessions((prev) =>
         prev.map((s) => (s.id === sid ? { ...s, ...payload.session } : s))
       );
+      if (selectedSessionIdRef.current === sid) {
+        if (payload?.legalHold !== undefined || payload?.session?.legalHold !== undefined) {
+          const nextHold = Boolean(payload?.legalHold ?? payload?.session?.legalHold);
+          const nextReason =
+            payload?.legalHoldReason ?? payload?.session?.legalHoldReason ?? null;
+          setSessionMedia((prev) => ({
+            ...prev,
+            legalHold: nextHold,
+            legalHoldReason: nextReason,
+          }));
+        }
+        setDossierDetail((prev) =>
+          prev?.session?.id === sid
+            ? { ...prev, session: { ...prev.session, ...payload.session } }
+            : prev
+        );
+      }
     });
     ws.on('proctor_control', (payload, raw) => {
       const sid = raw?.sessionId;
@@ -940,12 +990,22 @@ export default function ProctorDashboard({ currentUser }) {
 
   // Automatically fetch behavioral report & session media whenever selectedSessionId changes
   useEffect(() => {
+    setRecoveryImportResult(null);
     if (selectedSessionId) {
       loadBehavioralReport(selectedSessionId);
       loadSessionMedia(selectedSessionId);
     } else {
       setBehavioralReport(null);
-      setSessionMedia({ sessionId: null, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+      setSessionMedia({
+        sessionId: null,
+        clips: [],
+        snapshots: [],
+        accessLogs: [],
+        legalHold: false,
+        legalHoldReason: null,
+        totalSizeBytes: 0,
+        totalDurationSec: 0,
+      });
       setActiveClipId('');
     }
   }, [selectedSessionId, loadBehavioralReport, loadSessionMedia]);
@@ -1318,6 +1378,104 @@ export default function ProctorDashboard({ currentUser }) {
       setActionFeedback(`Save error: ${err?.message || 'failed'}`);
     } finally {
       setSavingDisp(false);
+    }
+  };
+
+  // v7.0 FERPA / GDPR Legal Hold Lock Toggle
+  const handleToggleLegalHold = async (targetSessionId, currentHold) => {
+    if (!targetSessionId || legalHoldBusy) return;
+    setLegalHoldBusy(true);
+    setActionFeedback('');
+    const nextHold = !currentHold;
+    try {
+      const res = await api.post(`/api/sessions/${encodeURIComponent(targetSessionId)}/legal-hold`, {
+        legalHold: nextHold,
+        reason: nextHold
+          ? 'Institutional academic integrity legal hold enabled by faculty reviewer — automated media purge blocked'
+          : 'Legal hold released by authorized faculty reviewer',
+        actorName: currentUser?.name || 'Dr. Arthur Reynolds',
+      });
+      const updatedHold = Boolean(res?.legalHold ?? nextHold);
+      const updatedReason =
+        res?.legalHoldReason ?? (updatedHold ? 'Institutional legal hold active' : null);
+      setSessionMedia((prev) => ({
+        ...prev,
+        legalHold: updatedHold,
+        legalHoldReason: updatedReason,
+      }));
+      setDossierDetail((prev) =>
+        prev?.session?.id === targetSessionId
+          ? {
+              ...prev,
+              session: {
+                ...prev.session,
+                ...(res?.session || {}),
+                legalHold: updatedHold,
+                legalHoldReason: updatedReason,
+              },
+              events: res?.event ? [res.event, ...(prev.events || [])] : prev.events,
+            }
+          : prev
+      );
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? { ...s, legalHold: updatedHold, legalHoldReason: updatedReason }
+            : s
+        )
+      );
+      verifyAuditChain(targetSessionId);
+      setActionFeedback(
+        updatedHold
+          ? 'FERPA Legal Hold enabled — automated media purge blocked.'
+          : 'FERPA Legal Hold released — session returned to standard retention.'
+      );
+    } catch (err) {
+      setActionFeedback(`Legal hold update error: ${err?.message || 'failed'}`);
+    } finally {
+      setLegalHoldBusy(false);
+    }
+  };
+
+  // v7.0 Import Student AES-256-GCM Encrypted Recovery Bundle (.veritas.json)
+  const handleImportRecoveryBundle = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedSessionId) return;
+    setRecoveryImporting(true);
+    setRecoveryImportResult(null);
+    try {
+      const rawText = await file.text();
+      let parsedBundle;
+      try {
+        parsedBundle = JSON.parse(rawText);
+      } catch {
+        throw new Error('Selected file is not valid JSON (.veritas.json recovery file expected).');
+      }
+      const res = await api.post(
+        `/api/sessions/${encodeURIComponent(selectedSessionId)}/recover-bundle`,
+        parsedBundle
+      );
+      setRecoveryImportResult({
+        ok: true,
+        filename: file.name,
+        recoveredAnswerCount: Number(res?.recoveredAnswerCount ?? 0),
+        recoveredQuestionIds: Array.isArray(res?.recoveredQuestionIds) ? res.recoveredQuestionIds : [],
+        recoveredTimingCount: Number(res?.recoveredTimingCount ?? 0),
+        payloadSha256: res?.payloadSha256 || null,
+        scorePercent: res?.session?.scorePercent ?? null,
+      });
+      await loadDossier(selectedSessionId);
+      loadSessionsAndExams();
+    } catch (err) {
+      setRecoveryImportResult({
+        ok: false,
+        filename: file.name,
+        error: err?.message || 'Failed to decrypt or verify encrypted recovery bundle.',
+        code: err?.data?.code || null,
+      });
+    } finally {
+      setRecoveryImporting(false);
     }
   };
 
@@ -2336,11 +2494,15 @@ export default function ProctorDashboard({ currentUser }) {
                 })()}
               </section>
 
-              {/* v6.0 Recorded Incident Video & Annotated Snapshot Review (Synchronized HTML5 Video Reviewer) */}
+              {/* v6.0/v7.0 Recorded Incident Video, Legal Hold Lock, Annotated Snapshots & FERPA Playback Access Audit Log */}
               {(() => {
                 const clips = sessionMedia.clips || [];
                 const snapshots = sessionMedia.snapshots || [];
+                const accessLogs = sessionMedia.accessLogs || [];
                 const activeClip = clips.find((c) => c.id === activeClipId) || clips[0] || null;
+                const isLegalHold = Boolean(sessionMedia.legalHold || dossierSession.legalHold);
+                const legalHoldReason =
+                  sessionMedia.legalHoldReason || dossierSession.legalHoldReason || null;
                 return (
                   <section
                     className="surface-panel surface-panel--accent-top stack-md"
@@ -2349,11 +2511,11 @@ export default function ProctorDashboard({ currentUser }) {
                     <div className="row-between">
                       <div>
                         <div className="page-eyebrow">
-                          v6.0 Synchronized Forensic Media · HTTP 206 Range Streaming &amp; Annotated Evidence
+                          v7.0 Synchronized Forensic Media · HTTP 206 Range Streaming, FERPA Access Log &amp; Legal Hold
                         </div>
                         <h3>Recorded Incident Video &amp; Annotated Snapshot Review</h3>
                         <p className="text-xs text-muted" style={{ marginTop: '3px' }}>
-                          Review SHA-256 verified pre-/post-incident WebM video clips alongside real-time annotated AI evidence snapshots with one-click false-positive triage.
+                          Review SHA-256 verified pre-/post-incident WebM video clips alongside real-time annotated AI evidence snapshots with FERPA playback auditing and Legal Hold protection.
                         </p>
                       </div>
                       <div className="row-wrap no-print" style={{ gap: '8px' }}>
@@ -2378,6 +2540,51 @@ export default function ProctorDashboard({ currentUser }) {
                           <RefreshCw size={13} /> {mediaLoading ? 'Loading Media...' : 'Refresh Media'}
                         </button>
                       </div>
+                    </div>
+
+                    {/* v7.0 FERPA / GDPR Legal Hold Lock Control Bar */}
+                    <div
+                      className={`legal-hold-bar ${
+                        isLegalHold ? 'legal-hold-bar--active' : 'legal-hold-bar--standard'
+                      }`}
+                      role="region"
+                      aria-label="FERPA Legal Hold Protection"
+                    >
+                      <div className="row-wrap" style={{ gap: '10px', alignItems: 'center' }}>
+                        <span
+                          className={`legal-hold-pill mono ${
+                            isLegalHold ? 'legal-hold-pill--active' : 'legal-hold-pill--standard'
+                          }`}
+                        >
+                          {isLegalHold ? <Lock size={12} /> : <ShieldCheck size={12} />}
+                          {isLegalHold
+                            ? 'LEGAL HOLD ACTIVE — Auto-Purge Blocked'
+                            : 'Standard Retention'}
+                        </span>
+                        <span className="text-xs text-muted">
+                          {isLegalHold
+                            ? legalHoldReason ||
+                              'Automated retention TTL purge is blocked until an authorized reviewer releases this Legal Hold.'
+                            : 'Subject to Southern College automated FERPA retention TTL policy unless locked for appeal or investigation.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn--sm no-print ${
+                          isLegalHold ? 'btn--secondary' : 'btn--danger-outline'
+                        }`}
+                        disabled={legalHoldBusy}
+                        onClick={() => handleToggleLegalHold(dossierSession.id, isLegalHold)}
+                      >
+                        {isLegalHold ? <Unlock size={13} /> : <Lock size={13} />}
+                        <span>
+                          {legalHoldBusy
+                            ? 'Updating Lock...'
+                            : isLegalHold
+                            ? 'Release Legal Hold'
+                            : 'Enable Legal Hold'}
+                        </span>
+                      </button>
                     </div>
 
                     <div className="forensic-media-grid">
@@ -2405,6 +2612,11 @@ export default function ProctorDashboard({ currentUser }) {
                                 preload="metadata"
                                 src={activeClip.streamUrl}
                                 className="forensic-video-player"
+                                onPlay={() => {
+                                  setTimeout(() => {
+                                    loadSessionMedia(dossierSession.id, { silent: true });
+                                  }, 650);
+                                }}
                               />
                             </div>
                             <div className="forensic-video-meta">
@@ -2633,7 +2845,281 @@ export default function ProctorDashboard({ currentUser }) {
                         )}
                       </div>
                     </div>
+
+                    {/* v7.0 FERPA Video Playback Access Audit Log Table */}
+                    <div className="ferpa-access-section stack-sm">
+                      <div className="row-between">
+                        <div className="row-wrap" style={{ gap: '8px' }}>
+                          <History size={15} color="var(--accent-navy)" />
+                          <span className="form-label" style={{ color: 'var(--ink-primary)' }}>
+                            FERPA Video Playback Access Audit Log
+                          </span>
+                          <span className="badge badge--navy mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                            {accessLogs.length} Access Record{accessLogs.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--xs no-print"
+                          onClick={() => loadSessionMedia(dossierSession.id, { silent: true })}
+                        >
+                          <RefreshCw size={11} /> Refresh Log
+                        </button>
+                      </div>
+
+                      {accessLogs.length === 0 ? (
+                        <div className="text-xs text-muted" style={{ padding: '6px 2px' }}>
+                          No video stream access events recorded yet. Playing any incident clip above automatically logs an immutable FERPA playback entry.
+                        </div>
+                      ) : (
+                        <div className="data-table-wrap">
+                          <table className="data-table ferpa-log-table">
+                            <thead>
+                              <tr>
+                                <th>Accessed By</th>
+                                <th>Role</th>
+                                <th>Byte Range</th>
+                                <th>IP Hash</th>
+                                <th>Timestamp</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {accessLogs.slice(0, 20).map((log) => (
+                                <tr key={log.id}>
+                                  <td style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+                                    {log.accessedBy || 'Proctor Reviewer'}
+                                  </td>
+                                  <td>
+                                    <span className="badge badge--navy mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                                      {String(log.accessorRole || 'proctor').toUpperCase()}
+                                    </span>
+                                  </td>
+                                  <td className="mono text-xs">
+                                    {log.rangeHeader || 'Full Stream (200 OK)'}
+                                  </td>
+                                  <td className="mono text-xs text-muted" title={log.ipHash || ''}>
+                                    {truncateHash(log.ipHash)}
+                                  </td>
+                                  <td className="mono text-xs text-muted">
+                                    {log.accessedAt
+                                      ? new Date(log.accessedAt).toLocaleString()
+                                      : '—'}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
                   </section>
+                );
+              })()}
+
+              {/* v7.0 GDPR Art. 22 & EU AI Act Compliance Card + Encrypted Offline Recovery Bundle Import */}
+              {(() => {
+                const sidTcn = liveTcn[dossierSession.id] || null;
+                const allEvs = dossierDetail?.events || [];
+                const ruleMap = new Map();
+                const liveRules = Array.isArray(sidTcn?.gdprArt22Trace?.triggeredSymbolicRules)
+                  ? sidTcn.gdprArt22Trace.triggeredSymbolicRules
+                  : Array.isArray(sidTcn?.symbolicRules)
+                  ? sidTcn.symbolicRules
+                  : [];
+                for (const r of liveRules) {
+                  if (r?.id) ruleMap.set(r.id, r);
+                }
+                let latestRationale = sidTcn?.gdprArt22Trace?.humanReadableRationale || null;
+                for (const ev of allEvs) {
+                  const evRules =
+                    ev?.metadata?.gdprArt22Trace?.triggeredSymbolicRules ||
+                    ev?.metadata?.symbolicRules ||
+                    [];
+                  if (Array.isArray(evRules)) {
+                    for (const r of evRules) {
+                      if (!r?.id) continue;
+                      const prev = ruleMap.get(r.id);
+                      if (!prev || Number(r.confidence ?? 0) > Number(prev.confidence ?? 0)) {
+                        ruleMap.set(r.id, r);
+                      }
+                    }
+                  }
+                  if (!latestRationale && ev?.metadata?.gdprArt22Trace?.humanReadableRationale) {
+                    latestRationale = ev.metadata.gdprArt22Trace.humanReadableRationale;
+                  }
+                }
+                const triggeredRules = Array.from(ruleMap.values()).sort(
+                  (a, b) => Number(b.confidence ?? 0) - Number(a.confidence ?? 0)
+                );
+
+                return (
+                  <div className="grid-2" style={{ alignItems: 'stretch' }}>
+                    {/* GDPR Art. 22 & EU AI Act Compliance Card */}
+                    <section
+                      className="surface-panel gdpr-compliance-card stack-md"
+                      aria-label="GDPR Article 22 and EU AI Act Compliance"
+                    >
+                      <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                        <div>
+                          <div className="page-eyebrow">
+                            v7.0 Regulatory Assurance · EU AI Act &amp; GDPR Article 22
+                          </div>
+                          <h3 style={{ fontSize: '1.08rem' }}>
+                            GDPR Art. 22 &amp; EU AI Act Compliance
+                          </h3>
+                        </div>
+                        <span className="badge badge--clear mono">
+                          <ShieldCheck size={12} /> ART. 5 COMPLIANT
+                        </span>
+                      </div>
+
+                      <div className="eu-ai-lock-banner">
+                        <Lock size={15} color="var(--status-clear)" style={{ flexShrink: 0, marginTop: '1px' }} />
+                        <div>
+                          <strong className="text-xs" style={{ color: '#0f4c2f' }}>
+                            Emotion / Stress Inference: Permanently Disabled (Art. 5(1)(f))
+                          </strong>
+                          <p className="text-xs" style={{ color: '#1b5e3d', marginTop: '2px', lineHeight: 1.45 }}>
+                            Zero facial affect, emotion, or physiological stress scoring is performed at Edge ONNX or Tier 3 Adjudication.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="surface-panel--linen text-xs" style={{ lineHeight: 1.5 }}>
+                        <strong style={{ color: 'var(--ink-primary)' }}>
+                          GDPR Art. 22 Human-in-the-Loop Due-Process Mandate:
+                        </strong>{' '}
+                        Automated Neuro-Symbolic TCN-30×32 alerts are strictly advisory. No academic integrity penalty or grade hold may become final without verified Southern College faculty disposition and candidate appeal review.
+                      </div>
+
+                      <div className="stack-sm">
+                        <div className="row-between">
+                          <span className="form-label">Triggered Neuro-Symbolic Rules</span>
+                          <span className="mono text-xs text-muted">
+                            {triggeredRules.length} Rule{triggeredRules.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        {triggeredRules.length === 0 ? (
+                          <div className="callout callout--clear text-xs" style={{ padding: '8px 10px' }}>
+                            <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                            <span>
+                              No deterministic Neuro-Symbolic guardrail rules triggered for this session.
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="gdpr-rule-list">
+                            {triggeredRules.map((rule) => (
+                              <div key={rule.id} className="gdpr-rule-chip">
+                                <span className="mono gdpr-rule-id">{rule.id}</span>
+                                <span className="mono gdpr-rule-conf">
+                                  {Math.round(Number(rule.confidence ?? 0) * 100)}%
+                                </span>
+                                {Array.isArray(rule.literals) && rule.literals.length > 0 && (
+                                  <span className="mono gdpr-rule-literals">
+                                    {rule.literals.join(' AND ')}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {latestRationale && (
+                          <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                            {latestRationale}
+                          </p>
+                        )}
+                      </div>
+                    </section>
+
+                    {/* Import Student Encrypted Recovery Bundle (.veritas.json) */}
+                    <section
+                      className="surface-panel recovery-import-card stack-md"
+                      aria-label="Import Student Encrypted Recovery Bundle"
+                    >
+                      <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                        <div>
+                          <div className="page-eyebrow">
+                            ExamSoft-Superseding Disaster Recovery · AES-256-GCM
+                          </div>
+                          <h3 style={{ fontSize: '1.08rem' }}>
+                            Import Student Encrypted Recovery Bundle (<code>.veritas.json</code>)
+                          </h3>
+                        </div>
+                        <span className="badge badge--navy mono">PBKDF2-SHA256</span>
+                      </div>
+
+                      <p className="text-xs text-muted" style={{ lineHeight: 1.55 }}>
+                        If a candidate experienced a campus Wi-Fi outage and saved an encrypted backup from the exam room, upload their <span className="mono">.veritas.json</span> file here. The server derives the AES-256-GCM key authoritatively from <span className="mono">(sessionId, studentIdCode)</span>, verifies the SHA-256 payload digest, merges any missing answers, and logs a hash-chained recovery audit event.
+                      </p>
+
+                      <div className="row-wrap no-print" style={{ gap: '10px' }}>
+                        <input
+                          ref={recoveryFileInputRef}
+                          type="file"
+                          accept=".json,.veritas.json,application/json"
+                          style={{ display: 'none' }}
+                          onChange={handleImportRecoveryBundle}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn--gold btn--sm"
+                          onClick={() => recoveryFileInputRef.current?.click()}
+                          disabled={recoveryImporting || dossierSession.status === 'terminated'}
+                        >
+                          <Upload size={14} />
+                          <span>
+                            {recoveryImporting
+                              ? 'Decrypting & Verifying SHA-256...'
+                              : 'Select & Import .veritas.json Bundle'}
+                          </span>
+                        </button>
+                        <span className="text-xs text-muted mono">
+                          Target: {dossierUser?.studentIdCode || 'STUDENT'} · {dossierSession.id.slice(0, 10)}
+                        </span>
+                      </div>
+
+                      {recoveryImportResult && (
+                        <div
+                          className={`callout ${
+                            recoveryImportResult.ok ? 'callout--clear' : 'callout--danger'
+                          } text-xs`}
+                          style={{ flexDirection: 'column', gap: '6px' }}
+                          role="status"
+                        >
+                          <div className="row-between" style={{ width: '100%' }}>
+                            <strong>
+                              {recoveryImportResult.ok
+                                ? `Encrypted Bundle Verified (${recoveryImportResult.filename})`
+                                : `Recovery Import Rejected (${recoveryImportResult.filename})`}
+                            </strong>
+                            <span
+                              className={`badge mono ${
+                                recoveryImportResult.ok ? 'badge--clear' : 'badge--high'
+                              }`}
+                              style={{ fontSize: '0.62rem', padding: '1px 6px' }}
+                            >
+                              {recoveryImportResult.ok
+                                ? `${recoveryImportResult.recoveredAnswerCount} MERGED`
+                                : recoveryImportResult.code || 'REJECTED'}
+                            </span>
+                          </div>
+                          {recoveryImportResult.ok ? (
+                            <div className="mono" style={{ lineHeight: 1.5 }}>
+                              Recovered Answers: <strong>{recoveryImportResult.recoveredAnswerCount}</strong>
+                              {recoveryImportResult.recoveredQuestionIds.length > 0
+                                ? ` (${recoveryImportResult.recoveredQuestionIds.join(', ')})`
+                                : ' (all answers already synchronized)'}
+                              {recoveryImportResult.payloadSha256
+                                ? ` · SHA-256 ${truncateHash(recoveryImportResult.payloadSha256)}`
+                                : ''}
+                            </div>
+                          ) : (
+                            <div>{recoveryImportResult.error}</div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  </div>
                 );
               })()}
 
@@ -4030,16 +4516,18 @@ export default function ProctorDashboard({ currentUser }) {
                 ))}
               </select>
             </div>
-            <span className="badge badge--gold">ExamSoft-Parity Psychometric Engine</span>
+            <span className="badge badge--gold">ExamSoft-Superseding Psychometrics (α · KR-20 · r_pb)</span>
           </div>
 
           {psychoLoading ? (
-            <div className="surface-panel text-sm text-muted">Computing classical test theory metrics (p-value, discrimination r, KR-20)...</div>
+            <div className="surface-panel text-sm text-muted">
+              Computing classical test theory metrics (Cronbach&rsquo;s α, KR-20, p-value, point-biserial r_pb, alpha-if-deleted, distractor efficiency)...
+            </div>
           ) : !psychometrics ? (
             <div className="surface-panel text-sm text-muted">No psychometric data available yet.</div>
           ) : (
             <>
-              <div className="kpi-strip">
+              <div className="kpi-strip kpi-strip--5">
                 <div className="kpi-card">
                   <div className="kpi-label">Graded Submissions</div>
                   <div className="kpi-value">{psychometrics.summary?.totalSubmissions ?? 0}</div>
@@ -4056,12 +4544,35 @@ export default function ProctorDashboard({ currentUser }) {
                     Median {psychometrics.summary?.medianScore ?? '—'}% · SD {psychometrics.summary?.stdDevScore ?? '—'}
                   </div>
                 </div>
+                <div className="kpi-card kpi-card--highlight">
+                  <div className="kpi-label">Cronbach&rsquo;s Alpha (α)</div>
+                  <div
+                    className="kpi-value"
+                    style={{
+                      color:
+                        psychometrics.summary?.cronbachAlpha == null
+                          ? 'var(--ink-primary)'
+                          : psychometrics.summary.cronbachAlpha >= 0.7
+                          ? 'var(--status-clear)'
+                          : psychometrics.summary.cronbachAlpha >= 0.5
+                          ? 'var(--status-elevated)'
+                          : 'var(--status-high)',
+                    }}
+                  >
+                    {psychometrics.summary?.cronbachAlpha != null
+                      ? psychometrics.summary.cronbachAlpha.toFixed(2)
+                      : '—'}
+                  </div>
+                  <div className="kpi-sub">Mixed &amp; partial-credit reliability</div>
+                </div>
                 <div className="kpi-card">
                   <div className="kpi-label">KR-20 Reliability</div>
                   <div className="kpi-value">
-                    {psychometrics.summary?.kr20Reliability != null ? psychometrics.summary.kr20Reliability.toFixed(2) : '—'}
+                    {psychometrics.summary?.kr20Reliability != null
+                      ? psychometrics.summary.kr20Reliability.toFixed(2)
+                      : '—'}
                   </div>
-                  <div className="kpi-sub">Internal consistency index</div>
+                  <div className="kpi-sub">Dichotomous MCQ consistency</div>
                 </div>
                 <div className="kpi-card">
                   <div className="kpi-label">Integrity Correlation</div>
@@ -4075,13 +4586,16 @@ export default function ProctorDashboard({ currentUser }) {
               </div>
 
               <div className="data-table-wrap">
-                <table className="data-table">
+                <table className="data-table psycho-table">
                   <thead>
                     <tr>
                       <th>Item</th>
                       <th>MBA Topic &amp; Case Preview</th>
                       <th>Difficulty (p)</th>
-                      <th>Discrimination (r)</th>
+                      <th>Discrim. (D)</th>
+                      <th>Point-Biserial (r_pb)</th>
+                      <th>Alpha-if-Deleted</th>
+                      <th>Distractor Eff. %</th>
                       <th>Median Dwell</th>
                       <th>Option Distribution (Key in Green)</th>
                       <th>Item Quality</th>
@@ -4091,6 +4605,19 @@ export default function ProctorDashboard({ currentUser }) {
                     {(psychometrics.items || []).map((item) => {
                       const pVal = item.pValue;
                       const dVal = item.discriminationIndex;
+                      const rpb = item.pointBiserial;
+                      const alphaDel = item.alphaIfDeleted;
+                      const examAlpha = psychometrics.summary?.cronbachAlpha;
+                      const degradesAlpha =
+                        alphaDel != null &&
+                        examAlpha != null &&
+                        Number(alphaDel) > Number(examAlpha);
+                      const distEff = item.distractorEfficiencyPct;
+                      const nfds = Array.isArray(item.nonFunctioningDistractors)
+                        ? item.nonFunctioningDistractors
+                        : [];
+                      const qType = String(item.type || 'mcq').toLowerCase();
+
                       const pClass =
                         pVal == null
                           ? 'badge'
@@ -4107,13 +4634,46 @@ export default function ProctorDashboard({ currentUser }) {
                           : dVal >= 0.2
                           ? 'badge badge--clear'
                           : 'badge badge--elevated';
+                      const rpbClass =
+                        rpb == null
+                          ? 'badge'
+                          : rpb < 0
+                          ? 'badge badge--high'
+                          : rpb >= 0.25
+                          ? 'badge badge--clear'
+                          : 'badge badge--elevated';
+                      const distEffClass =
+                        distEff == null
+                          ? 'badge'
+                          : distEff >= 75
+                          ? 'badge badge--clear'
+                          : distEff >= 50
+                          ? 'badge badge--elevated'
+                          : 'badge badge--high';
 
                       const segColors = ['#0F2342', '#A97C28', '#5C697B', '#8C631C', '#3A506B'];
 
                       return (
-                        <tr key={item.questionId}>
-                          <td className="mono" style={{ fontWeight: 600 }}>Q{item.index}</td>
-                          <td style={{ maxWidth: '280px' }}>
+                        <tr
+                          key={item.questionId}
+                          className={degradesAlpha ? 'psycho-row--alpha-warn' : ''}
+                        >
+                          <td className="mono" style={{ fontWeight: 600 }}>
+                            <div>Q{item.index}</div>
+                            <span
+                              className={`badge mono ${
+                                qType === 'essay'
+                                  ? 'badge--gold'
+                                  : qType === 'spreadsheet'
+                                  ? 'badge--navy'
+                                  : ''
+                              }`}
+                              style={{ fontSize: '0.58rem', padding: '1px 5px', marginTop: '3px' }}
+                            >
+                              {qType === 'spreadsheet' ? 'MODEL' : qType.toUpperCase()}
+                            </span>
+                          </td>
+                          <td style={{ maxWidth: '240px' }}>
                             <div style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>{item.topic}</div>
                             <div className="text-xs text-muted" style={{ marginTop: '2px' }}>
                               {item.stemPreview}…
@@ -4129,6 +4689,61 @@ export default function ProctorDashboard({ currentUser }) {
                               {dVal != null ? (dVal >= 0 ? `+${dVal.toFixed(2)}` : dVal.toFixed(2)) : '—'}
                             </span>
                           </td>
+                          <td>
+                            <span className={`${rpbClass} mono`}>
+                              {rpb != null ? (rpb >= 0 ? `+${rpb.toFixed(2)}` : rpb.toFixed(2)) : '—'}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="stack-sm" style={{ gap: '3px', alignItems: 'flex-start' }}>
+                              <span
+                                className={`mono ${
+                                  degradesAlpha ? 'badge badge--elevated psycho-alpha-flag' : 'badge'
+                                }`}
+                                title={
+                                  degradesAlpha
+                                    ? `Removing Q${item.index} increases exam Cronbach's α from ${examAlpha.toFixed(2)} to ${alphaDel.toFixed(2)} — inspect item wording or key.`
+                                    : alphaDel != null
+                                    ? `Cronbach's α if Q${item.index} is excluded: ${alphaDel.toFixed(2)}`
+                                    : 'Insufficient items/submissions'
+                                }
+                              >
+                                {alphaDel != null ? alphaDel.toFixed(2) : '—'}
+                                {degradesAlpha ? ' ▲' : ''}
+                              </span>
+                              {degradesAlpha && (
+                                <span className="text-xs mono" style={{ color: 'var(--status-elevated)', fontSize: '0.64rem' }}>
+                                  Degrades α
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            {distEff != null ? (
+                              <div className="stack-sm" style={{ gap: '4px', alignItems: 'flex-start' }}>
+                                <span className={`${distEffClass} mono`}>
+                                  {Math.round(distEff)}%
+                                </span>
+                                {nfds.length > 0 && (
+                                  <div className="row-wrap" style={{ gap: '3px' }}>
+                                    {nfds.map((ltr) => (
+                                      <span
+                                        key={ltr}
+                                        className="nfd-badge mono"
+                                        title={`Non-functioning distractor Option ${ltr} selected by <5% of examinees`}
+                                      >
+                                        {ltr} &lt;5%
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted mono">
+                                {qType === 'mcq' ? '—' : 'N/A'}
+                              </span>
+                            )}
+                          </td>
                           <td className="mono text-xs">
                             {item.medianTimeMs != null ? `${(item.medianTimeMs / 1000).toFixed(1)}s` : '—'}
                             {item.rapidAnswerRate > 0 && (
@@ -4138,23 +4753,27 @@ export default function ProctorDashboard({ currentUser }) {
                             )}
                           </td>
                           <td>
-                            <div className="dist-bar" title="Option selection distribution">
-                              {(item.optionDistribution || []).map((opt, oIdx) =>
-                                opt.percent > 0 ? (
-                                  <div
-                                    key={opt.label}
-                                    className="dist-seg"
-                                    style={{
-                                      width: `${opt.percent}%`,
-                                      background: opt.isCorrect ? 'var(--status-clear)' : segColors[oIdx % segColors.length],
-                                    }}
-                                    title={`Option ${opt.label}${opt.isCorrect ? ' (Correct Key)' : ''}: ${opt.count} (${opt.percent}%)`}
-                                  >
-                                    {opt.percent >= 14 ? `${opt.label} ${Math.round(opt.percent)}%` : opt.label}
-                                  </div>
-                                ) : null
-                              )}
-                            </div>
+                            {Array.isArray(item.optionDistribution) && item.optionDistribution.length > 0 ? (
+                              <div className="dist-bar" title="Option selection distribution">
+                                {item.optionDistribution.map((opt, oIdx) =>
+                                  opt.percent > 0 ? (
+                                    <div
+                                      key={opt.label}
+                                      className="dist-seg"
+                                      style={{
+                                        width: `${opt.percent}%`,
+                                        background: opt.isCorrect ? 'var(--status-clear)' : segColors[oIdx % segColors.length],
+                                      }}
+                                      title={`Option ${opt.label}${opt.isCorrect ? ' (Correct Key)' : ''}: ${opt.count} (${opt.percent}%)`}
+                                    >
+                                      {opt.percent >= 14 ? `${opt.label} ${Math.round(opt.percent)}%` : opt.label}
+                                    </div>
+                                  ) : null
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-muted mono">Constructed response</span>
+                            )}
                           </td>
                           <td>
                             <span

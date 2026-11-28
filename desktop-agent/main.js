@@ -2,12 +2,16 @@
  * VeritasProctor Sentinel Desktop — Electron Secure Browser & OS Lockdown Launcher
  * ====================================================================================
  * Institution: Southern College — School of Business (MBA Proctored Suite)
- * Version:     6.0.0
+ * Version:     7.0.0
  *
  * Next-Gen Secure Browser Security (exceeding Respondus LockDown Browser,
  * ProctorU Guardian, and Safe Exam Browser):
  * - Fullscreen kiosk BrowserWindow (`kiosk: true`, `alwaysOnTop: true`,
  *   `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `devTools: false`).
+ * - Production `@electron/fuses` hardening profile (`fuses.config.json`: `RunAsNode: false`,
+ *   `EnableCookieEncryption: true`, `EnableNodeOptionsEnvironmentVariable: false`,
+ *   `EnableNodeCliInspectArguments: false`, `EnableEmbeddedAsarIntegrityValidation: true`,
+ *   `OnlyLoadAppFromAsar: true`) + runtime remote-debugging switch rejection.
  * - Strict origin allowlist (`will-navigate` + `will-redirect` +
  *   `setWindowOpenHandler(() => ({ action: 'deny' }))`) permitting ONLY the
  *   configured Southern College exam origin.
@@ -17,13 +21,17 @@
  *   `Cmd+Q`, `Ctrl/Cmd+W`, `Alt+Tab`, `Cmd+Shift+3/4/5` and feeding every attempt into
  *   the embedded `DesktopLocalDecisionEngine`.
  * - Pre-Flight Environment Kill-Gate (`runPreFlightSecurityAudit()`) blocking exam launch
- *   until disallowed apps, local LLM servers, or extra monitors are cleared.
+ *   until disallowed apps, capture-excluded stealth overlays, live local LLM APIs, or
+ *   extra monitors are cleared.
  * - 3-second real-time OS Sentinel tick scanning running processes (53 signatures),
- *   local listening TCP ports (Ollama `:11434`, LM Studio `:1234`, VNC `:5900`, RDP `:3389`,
- *   MITM proxies), display/USB hardware hot-plug deltas, and foreground window focus-steal,
- *   scored locally in < 0.3 ms by `DesktopLocalDecisionEngine`.
+ *   local listening TCP ports, active loopback HTTP Local-LLM APIs (Ollama `/api/tags`,
+ *   LM Studio / llama.cpp / vLLM / Jan AI / LocalAI `/v1/models`), technique-based
+ *   capture-excluded stealth overlays (`WDA_EXCLUDEFROMCAPTURE` 0x11, macOS
+ *   `kCGWindowSharingState === 0` / `windowLayer >= 25`, click-through floating flags),
+ *   display/USB hardware hot-plug deltas, and foreground window focus-steal, scored
+ *   locally in < 0.3 ms by `DesktopLocalDecisionEngine`.
  * - Periodic OS clipboard wipe (`clipboard.clear()`) with exfiltration counter tracking.
- * - Cryptographic v6 `X-Veritas-Desktop-Attestation` HMAC-SHA256 HTTP header injection
+ * - Cryptographic v7 `X-Veritas-Desktop-Attestation` HMAC-SHA256 HTTP header injection
  *   and live IPC telemetry pushes (`veritas:sentinel-update`).
  */
 
@@ -45,9 +53,11 @@ import {
   detectHardwareDelta,
   detectVmEnvironment,
   getActiveForegroundWindow,
+  probeLocalLlmHttpEndpoints,
   runPreFlightSecurityAudit,
   scanLocalNetworkPorts,
   scanRunningProcesses,
+  scanStealthOverlayWindows,
 } from './osSentinel.js';
 import { DesktopLocalDecisionEngine } from './localDecisionEngine.js';
 
@@ -88,6 +98,26 @@ function parseCliArgs(argv) {
 
 const config = parseCliArgs(process.argv.slice(1));
 
+// Runtime anti-debug hardening complementing `@electron/fuses` (fuses.config.json):
+// Refuse Chromium/V8 remote debugging or inspector flags when launched in kiosk mode.
+const PROHIBITED_DEBUG_FLAGS = [
+  'remote-debugging-port',
+  'remote-debugging-pipe',
+  'inspect',
+  'inspect-brk',
+  'inspect-port',
+];
+if (!config.devWindow) {
+  const hasDebugSwitch =
+    PROHIBITED_DEBUG_FLAGS.some((flag) => app.commandLine.hasSwitch(flag)) ||
+    process.argv.some((arg) =>
+      /^--(?:remote-debugging-(?:port|pipe)|inspect(?:-brk|-port)?)(?:=|$)/i.test(arg)
+    );
+  if (hasDebugSwitch) {
+    app.exit(78);
+  }
+}
+
 const decisionEngine = new DesktopLocalDecisionEngine({
   baselineDisplayCount: 1,
 });
@@ -116,6 +146,8 @@ const runtimeState = {
   vmInfo: detectVmEnvironment(),
   lastScan: null,
   lastPortScan: null,
+  lastStealthOverlayScan: null,
+  lastLoopbackLlmProbe: null,
   lastPreFlightAudit: null,
   lastDecision: null,
   pageRiskHint: 0,
@@ -167,7 +199,7 @@ function evaluateDisplayHardwareDelta() {
 
 function buildLocalDecisionSummary(decision) {
   if (!decision) return undefined;
-  return {
+  const summary = {
     dominantClass: decision.dominantClass,
     osRiskScore: decision.osRiskScore,
     osTrustScore: decision.osTrustScore,
@@ -178,6 +210,13 @@ function buildLocalDecisionSummary(decision) {
       : 0,
     engine: decision.engine,
   };
+  if (decision.stealthOverlayCount > 0) {
+    summary.stealthOverlayCount = decision.stealthOverlayCount;
+  }
+  if (decision.loopbackLlmCount > 0) {
+    summary.loopbackLlmCount = decision.loopbackLlmCount;
+  }
+  return summary;
 }
 
 function refreshAttestation() {
@@ -186,6 +225,8 @@ function refreshAttestation() {
     sessionId: runtimeState.sessionId,
     examUrl: runtimeState.examUrl,
     processFindings: runtimeState.lastScan?.findings || [],
+    stealthOverlayFindings: runtimeState.lastStealthOverlayScan?.findings || [],
+    loopbackLlmFindings: runtimeState.lastLoopbackLlmProbe?.findings || [],
     displayCount: runtimeState.displayCount,
     kioskActive: runtimeState.kioskActive,
     contentProtectionActive: runtimeState.contentProtectionActive,
@@ -237,6 +278,8 @@ function pushSentinelUpdate(reason = 'periodic_scan') {
     vmEnvironment: runtimeState.vmInfo,
     processScan: runtimeState.lastScan,
     portScan: runtimeState.lastPortScan,
+    stealthOverlayScan: runtimeState.lastStealthOverlayScan,
+    loopbackLlmProbe: runtimeState.lastLoopbackLlmProbe,
     preFlightAudit: runtimeState.lastPreFlightAudit,
     localDecision: decision,
     osRiskScore: decision?.osRiskScore ?? 0,
@@ -252,17 +295,22 @@ async function runSentinelTick(reason = 'periodic_scan') {
   captureDisplayTopology();
   const hardwareDelta = evaluateDisplayHardwareDelta();
 
-  const [processScan, portScan, foregroundCheck] = await Promise.all([
-    scanRunningProcesses(),
-    scanLocalNetworkPorts(),
-    getActiveForegroundWindow({
-      expectedHostOrTitle: runtimeState.examUrl || 'VeritasProctor',
-    }),
-  ]);
+  const [processScan, portScan, foregroundCheck, stealthOverlayScan, loopbackLlmProbe] =
+    await Promise.all([
+      scanRunningProcesses(),
+      scanLocalNetworkPorts(),
+      getActiveForegroundWindow({
+        expectedHostOrTitle: runtimeState.examUrl || 'VeritasProctor',
+      }),
+      scanStealthOverlayWindows({ selfPid: process.pid }),
+      probeLocalLlmHttpEndpoints(),
+    ]);
 
   runtimeState.lastScan = processScan;
   runtimeState.lastPortScan = portScan;
   runtimeState.lastForegroundCheck = foregroundCheck;
+  runtimeState.lastStealthOverlayScan = stealthOverlayScan;
+  runtimeState.lastLoopbackLlmProbe = loopbackLlmProbe;
 
   if (foregroundCheck?.supported && foregroundCheck?.classification?.suspicious) {
     runtimeState.foregroundHijackCount += 1;
@@ -271,6 +319,8 @@ async function runSentinelTick(reason = 'periodic_scan') {
   const decision = decisionEngine.evaluateTick({
     processScan,
     portScan,
+    stealthOverlayScan,
+    loopbackLlmProbe,
     vmCheck: runtimeState.vmInfo,
     displayCount: runtimeState.displayCount,
     baselineDisplayCount: runtimeState.baselineDisplayCount,
@@ -286,6 +336,8 @@ async function runSentinelTick(reason = 'periodic_scan') {
   return {
     processScan,
     portScan,
+    stealthOverlayScan,
+    loopbackLlmProbe,
     foregroundWindow: foregroundCheck,
     hardwareDelta,
     vmEnvironment: runtimeState.vmInfo,
@@ -299,6 +351,8 @@ function reevaluateImmediateEvent(reason) {
   const decision = decisionEngine.evaluateTick({
     processScan: runtimeState.lastScan,
     portScan: runtimeState.lastPortScan,
+    stealthOverlayScan: runtimeState.lastStealthOverlayScan,
+    loopbackLlmProbe: runtimeState.lastLoopbackLlmProbe,
     vmCheck: runtimeState.vmInfo,
     displayCount: runtimeState.displayCount,
     baselineDisplayCount: runtimeState.baselineDisplayCount,
@@ -590,9 +644,12 @@ function createKioskWindow() {
       expectedHostOrTitle: runtimeState.examUrl,
       displayCount: runtimeState.displayCount,
       allowVm: runtimeState.allowVm,
+      selfPid: process.pid,
     })
       .then((audit) => {
         runtimeState.lastPreFlightAudit = audit;
+        runtimeState.lastStealthOverlayScan = audit.stealthOverlayScan || null;
+        runtimeState.lastLoopbackLlmProbe = audit.loopbackLlmProbe || null;
         return runSentinelTick('initial_load');
       })
       .catch(() => {
@@ -627,15 +684,20 @@ ipcMain.handle('veritas:run-preflight-audit', async (_event, options = {}) => {
     displayCount: runtimeState.displayCount,
     excludePorts: Array.isArray(options?.excludePorts) ? options.excludePorts : [],
     allowVm: options?.allowVm !== undefined ? Boolean(options.allowVm) : runtimeState.allowVm,
+    selfPid: process.pid,
   });
   runtimeState.lastPreFlightAudit = audit;
   runtimeState.lastScan = audit.processScan;
   runtimeState.lastPortScan = audit.portScan;
   runtimeState.lastForegroundCheck = audit.foregroundCheck;
+  runtimeState.lastStealthOverlayScan = audit.stealthOverlayScan || null;
+  runtimeState.lastLoopbackLlmProbe = audit.loopbackLlmProbe || null;
 
   runtimeState.lastDecision = decisionEngine.evaluateTick({
     processScan: audit.processScan,
     portScan: audit.portScan,
+    stealthOverlayScan: audit.stealthOverlayScan,
+    loopbackLlmProbe: audit.loopbackLlmProbe,
     vmCheck: audit.vmCheck,
     displayCount: runtimeState.displayCount,
     baselineDisplayCount: runtimeState.baselineDisplayCount,

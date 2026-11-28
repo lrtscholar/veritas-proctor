@@ -11,6 +11,10 @@ import { initDb, closeDb, countActiveSessions, countAllSessions } from './db.js'
 import { seedDatabase } from './seed.js';
 import { createWsHub } from './wsHub.js';
 import { getLlmMode } from './services/llmAdjudicator.js';
+import {
+  getRetentionPolicy,
+  startRetentionScheduler,
+} from './services/retentionDaemon.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createExamsRouter } from './routes/exams.js';
@@ -141,6 +145,13 @@ const MODEL_CATALOG = {
     inputShape: '[1, 30, 24]',
     purpose:
       '30-second sliding-window Dilated TCN + Multi-Head Attention temporal classifier with CheatBench states',
+  },
+  'integrity_temporal_tcn_v7.onnx': {
+    license: 'MIT',
+    tier: 'Tier 2 — Temporal Fusion v7.0 (ONNX)',
+    inputShape: '[1, 30, 32]',
+    purpose:
+      '30-second sliding-window 32-feature Dilated TCN + Multi-Head Attention fusing Pose-33, Desktop Sentinel v7, & behavioral signals',
   },
 };
 
@@ -296,6 +307,9 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
     message: 'Telemetry event ingestion rate exceeded for this examination session.',
   });
 
+  const retentionScheduler =
+    dbPath !== ':memory:' ? startRetentionScheduler() : null;
+
   // Root RFC 7517 JWKS well-known endpoint for LTI 1.3 LMS verification
   app.get('/.well-known/jwks.json', (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -305,6 +319,7 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     const manifest = buildLocalModelManifest();
+    const retentionPolicy = getRetentionPolicy();
     res.json({
       status: 'ok',
       version: INSTITUTION.version,
@@ -319,6 +334,10 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
       companionGraceMs: wsHub.companionGraceMs,
       rateLimitingEnabled: process.env.VERITAS_DISABLE_RATE_LIMIT !== '1',
       llmMode: getLlmMode(),
+      retentionGovernance: {
+        enabled: true,
+        ...retentionPolicy,
+      },
       activeSessions: countActiveSessions(),
       totalSessions: countAllSessions(),
       ws: wsHub.getActiveConnectionStats(),
@@ -400,6 +419,7 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
   });
 
   async function close({ closeDatabase = false } = {}) {
+    retentionScheduler?.stop();
     authLimiter.stop();
     forensicsLimiter.stop();
     eventIngestionLimiter.stop();

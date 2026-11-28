@@ -57,13 +57,14 @@ const EXPECTED_LOCAL_MODELS = [
   'hand_landmarker.task',
   'integrity_decision.onnx',
   'integrity_temporal_tcn.onnx',
+  'integrity_temporal_tcn_v7.onnx',
   'minifasnet_v2.onnx',
   'pose_landmarker_lite.task',
   'silero_vad.onnx',
   'yolox_nano.onnx',
 ];
 
-describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v6.0)', { timeout: 300_000 }, () => {
+describe('Suite 13 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v7.0)', { timeout: 300_000 }, () => {
   let instance;
   let baseUrl;
   let tempDir;
@@ -223,7 +224,12 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         `Expected real ONNX Web Worker or WASM in Chrome, not js-fallback! Got: "${onnxDiagText}"`
       );
 
-      // Verify `/models/integrity_temporal_tcn.onnx` was genuinely fetched with HTTP 200 by Chrome!
+      // Verify BOTH v7 `/models/integrity_temporal_tcn_v7.onnx` AND v2 `/models/integrity_temporal_tcn.onnx` fetched HTTP 200 in Chrome!
+      assert.equal(
+        modelResponses.get('/models/integrity_temporal_tcn_v7.onnx'),
+        200,
+        `Expected Chrome to fetch /models/integrity_temporal_tcn_v7.onnx with HTTP 200, got: ${JSON.stringify([...modelResponses.entries()])}`
+      );
       assert.equal(
         modelResponses.get('/models/integrity_temporal_tcn.onnx'),
         200,
@@ -308,7 +314,7 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.locator('.exam-topbar').waitFor({ timeout: 15_000 });
       await page.locator('.question-card').waitFor({ timeout: 10_000 });
 
-      // Verify HUD shows real ONNX Worker / ONNX WASM & TCN-30x24 cleanly (never broken/error)
+      // Verify HUD shows real ONNX Worker / ONNX WASM, Neuro-Sym 30x32 (or TCN-30x24) & EU AI Act Art.5 cleanly
       const hudText = await page.locator('.telemetry-hud').innerText();
       const resilienceText = await page.locator('.v3-resilience-strip').innerText();
       assert.ok(
@@ -321,7 +327,18 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         workerResponses.some((r) => r.pathname.includes('onnxWorker') && r.status === 200),
         `Expected Chrome to load onnxWorker bundle with HTTP 200, got: ${JSON.stringify(workerResponses)}`
       );
-      assert.ok(hudText.includes('TCN-30×24'), 'Expected TCN-30×24 badge in HUD');
+      assert.ok(
+        hudText.includes('Neuro-Sym 30×32') || hudText.includes('TCN-30×24'),
+        `Expected Neuro-Sym 30×32 or TCN-30×24 badge in HUD, got: ${hudText}`
+      );
+      assert.ok(
+        hudText.includes('Neuro-Sym 30×32'),
+        `Expected active v7.0 Neuro-Sym 30×32 chip in HUD, got: ${hudText}`
+      );
+      assert.ok(
+        resilienceText.includes('EU AI Act Art.5'),
+        `Expected v7.0 EU AI Act Art.5 compliance chip in HUD, got: ${resilienceText}`
+      );
       assert.ok(hudText.includes('Pose-33'), 'Expected v6.0 Pose-33 badge in HUD');
       assert.ok(hudText.includes('Gaze Calibrated'), 'Expected Gaze Calibrated chip in HUD');
       assert.ok(hudText.includes('Paired'), 'Expected Paired companion status in HUD');
@@ -338,6 +355,33 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         /Web-Only Mode|Browser Guard MV3|Desktop Sentinel/i.test(resilienceText),
         `Expected companion agent status chip in HUD, got: ${resilienceText}`
       );
+
+      // v7.0 ExamSoft-Style Question Vignette Highlighter (preserves zero-width steganographic watermark verbatim!)
+      const selectedPhrase = await page.locator('.question-stem').evaluate((stemEl) => {
+        const walker = document.createTreeWalker(stemEl, NodeFilter.SHOW_TEXT);
+        const textNode = walker.nextNode();
+        if (!textNode || !textNode.nodeValue || textNode.nodeValue.length < 16) return '';
+        const range = document.createRange();
+        const startOffset = 0;
+        const endOffset = Math.min(textNode.nodeValue.length, 24);
+        range.setStart(textNode, startOffset);
+        range.setEnd(textNode, endOffset);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return sel.toString().trim();
+      });
+      assert.ok(selectedPhrase.length >= 2, `Expected non-empty phrase selected inside .question-stem, got "${selectedPhrase}"`);
+      await page.getByRole('button', { name: /Highlight Selection/i }).click();
+      const highlightMark = page.locator('.question-stem mark.stem-highlight');
+      await highlightMark.first().waitFor({ timeout: 5_000 });
+      assert.ok((await highlightMark.count()) >= 1, 'Expected <mark class="stem-highlight"> after clicking Highlight Selection');
+      const stemHasWatermark = await page.locator('.question-stem').evaluate((el) =>
+        /[\u200B-\u200D\uFEFF]/.test(el.textContent || '')
+      );
+      assert.equal(stemHasWatermark, true, 'Question vignette highlighter must preserve invisible steganographic watermark characters verbatim');
+      await page.getByRole('button', { name: /Clear Highlights/i }).click();
+      assert.equal(await highlightMark.count(), 0, 'Clicking Clear Highlights must remove all <mark class="stem-highlight"> tags');
 
       // Verify ForensicWatermarkOverlay canvas is mounted with non-zero dimensions and valid VP token
       const wmLayer = page.locator('.forensic-wm-layer');
@@ -393,6 +437,26 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await q2SavePromise;
       assert.equal(await q2Options.nth(1).getAttribute('aria-checked'), 'true');
       await page.getByText(/Saved Option B/i).waitFor({ timeout: 5_000 });
+
+      // v7.0 AES-256-GCM Encrypted Offline Recovery Backup Download (.veritas.json)
+      const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
+      await page.getByRole('button', { name: /Save Encrypted Backup/i }).click();
+      const backupDownload = await downloadPromise;
+      assert.match(
+        backupDownload.suggestedFilename(),
+        /^veritas-recovery-.*\.veritas\.json$/,
+        `Unexpected encrypted backup filename: ${backupDownload.suggestedFilename()}`
+      );
+      const backupFilePath = await backupDownload.path();
+      if (backupFilePath) {
+        const backupJson = JSON.parse(fs.readFileSync(backupFilePath, 'utf8'));
+        assert.equal(backupJson.format, 'veritas-recovery-v1');
+        assert.equal(backupJson.alg, 'AES-256-GCM');
+        assert.equal(backupJson.kdf, 'PBKDF2-SHA256');
+        assert.equal(backupJson.sessionId, marcusSessionId);
+        assert.match(backupJson.payloadSha256, /^[a-f0-9]{64}$/);
+      }
+      await page.getByText(/AES-256-GCM Encrypted Recovery File Saved/i).waitFor({ timeout: 10_000 });
 
       // -----------------------------------------------------------------------
       // Step H: REAL Browser Crash Simulation — `page.reload()` Mid-Exam!
@@ -556,16 +620,32 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       const marcusMedia = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(marcusSessionId)}/media`).then((r) => r.json());
       assert.ok(marcusMedia.clips.length >= 1, 'Expected >= 1 incident video clip persisted for Marcus session');
       assert.ok(marcusMedia.snapshots.length >= 1, 'Expected >= 1 annotated evidence snapshot persisted for Marcus session');
+
+      // v7.0 Red-Team Trigger 4: Simulate Renamed Stealth Overlay + Ollama :11434 -> live GDPR Art. 22 Symbolic Rule Trace
+      await page.getByRole('button', { name: /Simulate Renamed Stealth Overlay \+ Ollama :11434/i }).click();
+      const gdprTraceCallout = page.locator('[aria-label="GDPR Article 22 Symbolic Rule Trace"]');
+      await gdprTraceCallout.waitFor({ timeout: 10_000 });
+      const gdprTraceText = await gdprTraceCallout.innerText();
+      assert.ok(gdprTraceText.includes('GDPR Art. 22 Symbolic Rule Trace'), `Expected GDPR Art. 22 heading, got: ${gdprTraceText}`);
+      assert.ok(gdprTraceText.includes('R1_OS_OVERLAY_OR_LLM_PORT'), `Expected R1_OS_OVERLAY_OR_LLM_PORT in live HUD trace, got: ${gdprTraceText}`);
+      assert.ok(gdprTraceText.includes('No Emotion AI (Art. 5)'), `Expected Art. 5 no-emotion chip in trace, got: ${gdprTraceText}`);
       await page.waitForTimeout(300);
 
       await page.getByRole('button', { name: /^Submit Exam$/i }).click();
       await page.locator('#submit-confirm-title').waitFor({ timeout: 5_000 });
       await page.getByRole('button', { name: /Confirm Final Submission/i }).click();
 
-      // Assert Official Examination Receipt & Tier 3 Adjudication render
+      // Assert Official Examination Receipt, Tier 3 Adjudication & v7.0 MBA Competency Strengths Report render
       await page.getByText(/Official Examination Receipt/i).waitFor({ timeout: 15_000 });
       await page.getByText(/MBA Assessment Score/i).waitFor({ timeout: 5_000 });
       await page.getByText(/Tier 3 AI Adjudication/i).waitFor({ timeout: 5_000 });
+
+      const strengthsSection = page.locator('[aria-label="MBA Competency Strengths and Growth Opportunities"]');
+      await strengthsSection.waitFor({ timeout: 15_000 });
+      await strengthsSection.getByRole('heading', { name: /MBA Competency Strengths & Growth Opportunities/i }).waitFor({ timeout: 5_000 });
+      await strengthsSection.getByText(/Strengths \(≥80%\)/i).waitFor({ timeout: 10_000 });
+      await strengthsSection.getByText(/Opportunities \(<65%\)/i).waitFor({ timeout: 5_000 });
+      await strengthsSection.getByText(/Tailored MBA Study Recommendations/i).waitFor({ timeout: 10_000 });
 
       // Submit Student Due-Process Appeal statement
       await page.locator('#student-appeal-statement').fill(appealStatementText);
@@ -592,14 +672,22 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       const sessionSelect = page.locator('#forensic-session-select');
       await sessionSelect.waitFor({ timeout: 10_000 });
 
-      // 1. Inspect Marcus Chen's newly submitted session (including v4.0 synced violations)
+      // 1. Inspect Marcus Chen's newly submitted session (including v4.0 + v7.0 synced violations & GDPR Art. 22 card)
       await sessionSelect.selectOption(marcusSessionId);
       await page.getByRole('heading', { name: /Marcus Chen/i }).waitFor({ timeout: 10_000 });
       await page.locator('.audit-chain-card--valid', { hasText: /SHA-256 Hash Chain Verified/i }).waitFor({ timeout: 10_000 });
       await page.getByText(/Student Due-Process Context \/ Appeal/i).waitFor({ timeout: 10_000 });
       await page.getByText(appealStatementText).waitFor({ timeout: 10_000 });
-      await page.getByText(/BANNED EXT: ChatGPT Sidebar/i).waitFor({ timeout: 10_000 });
-      await page.getByText(/PROHIBITED OS PROCESS: Cluely/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/PROHIBITED OS PROCESS: RuntimeBroker/i).waitFor({ timeout: 10_000 });
+
+      // Verify v7.0 GDPR Art. 22 & EU AI Act Compliance Card renders on Marcus's dossier with R1_OS_OVERLAY_OR_LLM_PORT
+      const gdprCard = page.locator('[aria-label="GDPR Article 22 and EU AI Act Compliance"]');
+      await gdprCard.waitFor({ timeout: 10_000 });
+      const gdprCardText = await gdprCard.innerText();
+      assert.ok(gdprCardText.includes('GDPR Art. 22 & EU AI Act Compliance'), `Expected GDPR compliance card title, got: ${gdprCardText}`);
+      assert.ok(gdprCardText.includes('ART. 5 COMPLIANT'), `Expected ART. 5 COMPLIANT badge, got: ${gdprCardText}`);
+      assert.ok(gdprCardText.includes('Permanently Disabled (Art. 5(1)(f))'), `Expected Art. 5(1)(f) emotion ban text, got: ${gdprCardText}`);
+      assert.ok(gdprCardText.includes('R1_OS_OVERLAY_OR_LLM_PORT'), `Expected persisted R1_OS_OVERLAY_OR_LLM_PORT rule on Marcus GDPR card, got: ${gdprCardText}`);
 
       // 2. Inspect seeded `elena-640-demo` session & verify full v4.0 Behavioral Forensics Panel
       await sessionSelect.selectOption('elena-640-demo');
@@ -640,21 +728,28 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         `Expected >= 4 deterministic findings for Elena, got: "${findingsHeadingText}"`
       );
 
-      // 3. Switch to Psychometric Item Analytics tab for MBA 640
+      // 3. Switch to Psychometric Item Analytics tab for MBA 640 (v7.0 Cronbach's Alpha, Point-Biserial, Alpha-if-Deleted, Distractor Efficiency)
       await page.getByRole('tab', { name: /Psychometric Item Analytics/i }).click();
       const psychoSelect = page.locator('#psycho-exam-select');
       await psychoSelect.waitFor({ timeout: 10_000 });
       await psychoSelect.selectOption('mba-640-midterm');
       await page.getByText(/Graded Submissions/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/Cronbach’s Alpha \(α\)/i).waitFor({ timeout: 10_000 });
       await page.getByText(/KR-20 Reliability/i).waitFor({ timeout: 10_000 });
-      const itemRows = page.locator('table.data-table tbody tr');
+      const psychoTable = page.locator('table.psycho-table');
+      await psychoTable.waitFor({ timeout: 10_000 });
+      const psychoHeaderText = await psychoTable.locator('thead').innerText();
+      assert.match(psychoHeaderText, /Point-Biserial/i, `Expected Point-Biserial column header, got: ${psychoHeaderText}`);
+      assert.match(psychoHeaderText, /Alpha-if-Deleted/i, `Expected Alpha-if-Deleted column header, got: ${psychoHeaderText}`);
+      assert.match(psychoHeaderText, /Distractor Eff\. %/i, `Expected Distractor Eff. % column header, got: ${psychoHeaderText}`);
+      const itemRows = psychoTable.locator('tbody tr');
       assert.equal(await itemRows.count(), 8, 'Expected 8 MBA 640 psychometric item rows');
     } finally {
       await page.close().catch(() => {});
     }
   });
 
-  it('3. Admin Console (/admin) in Chrome: 9-Model Edge AI Registry (Zero AGPL-3.0), Live SEB Crypto Verifier, LTI 1.3 RS256 OIDC->JWT Launch, and Visual Micro-Dot Watermark Decoder', { timeout: 60_000 }, async () => {
+  it('3. Admin Console (/admin) in Chrome: 11-Model Edge AI Registry (Zero AGPL-3.0), Live SEB Crypto Verifier, LTI 1.3 RS256 OIDC->JWT Launch, Visual Micro-Dot Decoder & Privacy/FERPA Retention Governance', { timeout: 60_000 }, async () => {
     const page = await context.newPage();
     attachErrorCollectors(page, 'admin');
 
@@ -702,6 +797,37 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.getByRole('button', { name: /Layer 1: Invisible Text Steganography/i }).click();
       await page.getByRole('button', { name: /Load Sample Watermarked Question/i }).click();
       await page.getByText(/Cryptographic Watermark Verified!/i).waitFor({ timeout: 10_000 });
+
+      // 5. v7.0 Privacy, FERPA & Retention tab: EU AI Act Art. 5 hard lock, Save Retention Policy, Preview Retention Sweep (Dry Run)
+      await page.getByRole('tab', { name: /Privacy, FERPA & Retention/i }).click();
+      const euLockBanner = page.locator('[aria-label="EU AI Act Article 5 Compliance Hard Lock"]');
+      await euLockBanner.waitFor({ timeout: 10_000 });
+      const euLockText = await euLockBanner.innerText();
+      assert.ok(
+        euLockText.includes('EU AI Act Article 5(1)(f) Hard Lock') &&
+          euLockText.includes('Emotion & Stress Inference Permanently Disabled'),
+        `Unexpected EU AI Act Art. 5 hard lock banner text: ${euLockText}`
+      );
+
+      await page.locator('#retention-cleared-days').fill('45');
+      await page.locator('#retention-flagged-days').fill('120');
+      await page.getByRole('button', { name: /Save Retention Policy/i }).click();
+      await page.getByText(/Saved institutional FERPA retention policy \(45d cleared \/ 120d flagged\)/i).waitFor({ timeout: 10_000 });
+
+      await page.getByRole('button', { name: /Preview Retention Sweep \(Dry Run\)/i }).click();
+      const sweepPanel = page.locator('[aria-label="Retention Sweep Dry-Run Preview Results"]');
+      await sweepPanel.waitFor({ timeout: 10_000 });
+      const sweepText = await sweepPanel.innerText();
+      assert.match(sweepText, /Evaluated Clips/i, `Expected Evaluated Clips KPI in dry-run preview, got: ${sweepText}`);
+      assert.match(sweepText, /Eligible to Purge/i, `Expected Eligible to Purge KPI in dry-run preview, got: ${sweepText}`);
+      assert.match(sweepText, /Legal-Hold Protected/i, `Expected Legal-Hold Protected KPI in dry-run preview, got: ${sweepText}`);
+      assert.match(sweepText, /Retained Within Window/i, `Expected Retained Within Window KPI in dry-run preview, got: ${sweepText}`);
+
+      // Restore standard 30d/90d retention policy cleanly
+      await page.locator('#retention-cleared-days').fill('30');
+      await page.locator('#retention-flagged-days').fill('90');
+      await page.getByRole('button', { name: /Save Retention Policy/i }).click();
+      await page.getByText(/Saved institutional FERPA retention policy \(30d cleared \/ 90d flagged\)/i).waitFor({ timeout: 10_000 });
     } finally {
       await page.close().catch(() => {});
     }
@@ -1147,17 +1273,42 @@ describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await mediaPanel.waitFor({ timeout: 10_000 });
       await mediaPanel.getByRole('heading', { name: /Recorded Incident Video & Annotated Snapshot Review/i }).waitFor({ timeout: 5_000 });
 
-      // Verify HTML5 <video src="/api/media/clips/..."> renders & supports HTTP 206 byte-range streaming
+      // Verify v7.0 FERPA Legal Hold Lock toggle (Enable -> Active -> Release -> Standard)
+      const legalHoldBar = mediaPanel.locator('[aria-label="FERPA Legal Hold Protection"]');
+      await legalHoldBar.waitFor({ timeout: 10_000 });
+      await legalHoldBar.getByRole('button', { name: /Enable Legal Hold/i }).click();
+      await legalHoldBar.getByText(/LEGAL HOLD ACTIVE — Auto-Purge Blocked/i).waitFor({ timeout: 10_000 });
+      await legalHoldBar.getByRole('button', { name: /Release Legal Hold/i }).click();
+      await legalHoldBar.getByText(/Standard Retention/i).waitFor({ timeout: 10_000 });
+
+      // Verify HTML5 <video src="/api/media/clips/..."> renders & supports HTTP 206 byte-range streaming + FERPA playback log
       const videoEl = mediaPanel.locator('video.forensic-video-player');
       await videoEl.waitFor({ timeout: 10_000 });
       const videoSrc = await videoEl.getAttribute('src');
       assert.match(videoSrc || '', /^\/api\/media\/clips\/.+/, `Expected <video src="/api/media/clips/...">, got: ${videoSrc}`);
 
       const rangeResp = await page.request.get(`${baseUrl}${videoSrc}`, {
-        headers: { Range: 'bytes=0-63' },
+        headers: {
+          Range: 'bytes=0-63',
+          'X-Veritas-Actor': 'Dr. Arthur Reynolds',
+          'X-Veritas-Role': 'proctor',
+        },
       });
       assert.equal(rangeResp.status(), 206, `Expected HTTP 206 Partial Content on ${videoSrc}, got ${rangeResp.status()}`);
       assert.equal((await rangeResp.body()).length, 64);
+
+      // Refresh FERPA Video Playback Access Audit Log table and verify newly recorded access entry displays!
+      await mediaPanel.getByRole('button', { name: /Refresh Log/i }).click();
+      const ferpaLogTable = mediaPanel.locator('table.ferpa-log-table');
+      await ferpaLogTable.waitFor({ timeout: 10_000 });
+      const ferpaTableText = await ferpaLogTable.innerText();
+      assert.ok(ferpaTableText.includes('Dr. Arthur Reynolds'), `Expected Dr. Arthur Reynolds in FERPA playback log table, got: ${ferpaTableText}`);
+      assert.ok(ferpaTableText.includes('bytes=0-63'), `Expected bytes=0-63 in FERPA playback log table, got: ${ferpaTableText}`);
+
+      // Verify v7.0 GDPR Art. 22 & EU AI Act Compliance Card renders on Elena's Forensic Inspector
+      const elenaGdprCard = page.locator('[aria-label="GDPR Article 22 and EU AI Act Compliance"]');
+      await elenaGdprCard.waitFor({ timeout: 10_000 });
+      await elenaGdprCard.getByText(/ART\. 5 COMPLIANT/i).waitFor({ timeout: 5_000 });
 
       // Verify seeded annotated snapshots gallery renders & Zoom Lightbox opens/closes cleanly
       const snapCards = mediaPanel.locator('.forensic-snapshot-card');

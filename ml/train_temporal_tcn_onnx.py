@@ -31,6 +31,7 @@ Outputs:
   2. client/src/engines/temporalTcnWeights.json        (Exact IEEE-754 float32 parity weights)
 """
 
+import argparse
 import json
 import math
 import os
@@ -46,6 +47,10 @@ CONV_CHANNELS = 24
 KERNEL_SIZE = 3
 ATTN_DIM = 12
 NUM_CLASSES = 6
+
+V7_INPUT_FEATURES = 32
+V7_CONV_CHANNELS = 28
+V7_ATTN_DIM = 14
 
 TEMPORAL_FEATURE_NAMES = [
     "face_missing_ratio",          # 0
@@ -72,6 +77,17 @@ TEMPORAL_FEATURE_NAMES = [
     "keystroke_anomaly_score",     # 21
     "answer_latency_anomaly",      # 22
     "lighting_quality_deficit",    # 23
+]
+
+TEMPORAL_FEATURE_NAMES_V7 = TEMPORAL_FEATURE_NAMES + [
+    "hands_below_desk_ratio",        # 24: PoseLandmarker arms/wrists out-of-frame ratio
+    "shoulder_asymmetry_or_slump",   # 25: PoseLandmarker posture tilt/slump
+    "body_part_missing_streak",      # 26: normalized missing-limb duration streak
+    "os_overlay_or_llm_port_flag",   # 27: Desktop Sentinel capture-excluded overlay or local LLM port (:11434/:1234)
+    "hardware_capture_vdd_flag",     # 28: USB capture card / Elgato / DisplayLink / HDMI hot-plug
+    "foreground_focus_hijack_ratio", # 29: OS active foreground window stolen by external app
+    "cursor_edge_exit_bias",         # 30: second-monitor right/left boundary cursor exit bias
+    "post_leave_answer_flip_score",  # 31: deterministic post-blur/post-exit answer flip causality
 ]
 
 TEMPORAL_RISK_CLASSES = [
@@ -529,6 +545,471 @@ def generate_temporal_dataset(n_total: int = 2400, seed: int = SEED):
     return X, y, att_targets, att_weights
 
 
+def _make_base_sequence_v7(rng: np.random.Generator, force_dim_light: bool = False) -> tuple[np.ndarray, float]:
+    """Generate a clean 30x32 v7 baseline sequence with realistic sensor, pose, cursor & lighting jitter."""
+    seq24, light_level = _make_base_sequence(rng, force_dim_light=force_dim_light)
+    seq = np.zeros((TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float64)
+    seq[:, :24] = seq24
+
+    # Realistic low-level benign noise on v7 features (24..31)
+    seq[:, 24] = rng.uniform(0.0, 0.06 + 0.06 * light_level, size=TIME_STEPS)   # hands_below_desk_ratio
+    seq[:, 25] = rng.uniform(0.0, 0.08 + 0.06 * light_level, size=TIME_STEPS)   # shoulder_asymmetry_or_slump
+    seq[:, 26] = rng.uniform(0.0, 0.04, size=TIME_STEPS)                        # body_part_missing_streak
+    seq[:, 27] = rng.uniform(0.0, 0.01, size=TIME_STEPS)                        # os_overlay_or_llm_port_flag
+    seq[:, 28] = rng.uniform(0.0, 0.01, size=TIME_STEPS)                        # hardware_capture_vdd_flag
+    seq[:, 29] = rng.uniform(0.0, 0.03, size=TIME_STEPS)                        # foreground_focus_hijack_ratio
+    seq[:, 30] = rng.uniform(0.0, 0.08, size=TIME_STEPS)                        # cursor_edge_exit_bias
+    seq[:, 31] = rng.uniform(0.0, 0.02, size=TIME_STEPS)                        # post_leave_answer_flip_score
+    return seq, light_level
+
+
+def generate_temporal_dataset_v7(n_total: int = 2800, seed: int = SEED + 70):
+    """
+    Synthesize 2,800 realistic 30-second x 32-feature v7 temporal sequences [N, 30, 32]
+    across all 6 proctoring risk classes, including PoseLandmarker arm/limb occlusion,
+    Desktop Sentinel v6/v7 OS overlays & local LLM ports (:11434/:1234), USB capture/HDMI
+    hot-plug, foreground window hijack, second-monitor cursor edge-exit bias + post-leave
+    answer flip causality, and dim-lighting CLAHE fairness hard negatives.
+    """
+    rng = np.random.default_rng(seed)
+
+    counts = {
+        0: 700,  # benign (clean + 6 calibrated hard negatives including dim-light CLAHE fairness)
+        1: 420,  # gaze_notes_risk (includes PoseLandmarker arm-out-of-sight + slump + gaze)
+        2: 420,  # secondary_device_risk (includes hidden lap phone + pose + HOI)
+        3: 420,  # external_assistance_audio
+        4: 420,  # browser_environment_violation (includes OS overlay/LLM port, HDMI capture, focus hijack, edge-exit + flip)
+        5: 420,  # impersonation_spoof_risk
+    }
+    assert sum(counts.values()) == n_total
+
+    X = np.zeros((n_total, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    y = np.zeros((n_total,), dtype=np.int64)
+    att_targets = np.full((n_total, TIME_STEPS), 1.0 / TIME_STEPS, dtype=np.float32)
+    att_weights = np.zeros((n_total,), dtype=np.float32)
+
+    idx = 0
+
+    # ------------------------------------------------------------------
+    # Class 0: Benign (700 sequences: clean + 6 calibrated hard negatives)
+    # ------------------------------------------------------------------
+    for i in range(counts[0]):
+        if i < 160:
+            # Clean attentive candidate
+            seq, _ = _make_base_sequence_v7(rng, force_dim_light=False)
+        elif i < 260:
+            # Hard negative 1: Brief 1-2s cognitive thinking glance(s) away
+            seq, _ = _make_base_sequence_v7(rng, force_dim_light=False)
+            n_glances = 1 if rng.random() < 0.7 else 2
+            for _ in range(n_glances):
+                t0, t1 = _pick_window(rng, 1, 2, prefer_recent_prob=0.15)
+                seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.35, 0.85)
+                seq[t0:t1, 3] = _paint_envelope(rng, t1 - t0, 0.25, 0.70)
+                seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.05, 0.25)
+        elif i < 350:
+            # Hard negative 2: Reading aloud (synchronized lips + enrolled voiceprint) / screen reader
+            seq, _ = _make_base_sequence_v7(rng, force_dim_light=False)
+            t0, t1 = _pick_window(rng, 3, 14, prefer_recent_prob=0.30)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.35, 0.92)
+            seq[t0:t1, 11] = rng.uniform(0.0, 0.10, size=t1 - t0)
+            seq[t0:t1, 12] = rng.uniform(0.02, 0.18, size=t1 - t0)
+        elif i < 445:
+            # Hard negative 3: Brief posture stretch / glasses adjust / 1-2s hand drop (NO sustained streak!)
+            seq, _ = _make_base_sequence_v7(rng, force_dim_light=False)
+            t0, t1 = _pick_window(rng, 1, 2, prefer_recent_prob=0.20)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.20, 0.65)
+            seq[t0:t1, 3] = _paint_envelope(rng, t1 - t0, 0.12, 0.42)
+            seq[t0:t1, 24] = rng.uniform(0.15, 0.42, size=t1 - t0)
+            seq[t0:t1, 25] = rng.uniform(0.15, 0.42, size=t1 - t0)
+            seq[t0:t1, 26] = rng.uniform(0.05, 0.22, size=t1 - t0)
+            seq[t0:t1, 0] = rng.uniform(0.0, 0.16, size=t1 - t0)
+            seq[t0:t1, 4] = rng.uniform(0.08, 0.22, size=t1 - t0)
+        elif i < 580:
+            # Hard negative 4: Dim-lighting CLAHE deficit with NO cheating (135 fairness calibration seqs!)
+            seq, light_level = _make_base_sequence_v7(rng, force_dim_light=True)
+            seq[:, 4] = np.clip(rng.uniform(0.10, 0.29, size=TIME_STEPS) * (0.6 + 0.4 * light_level), 0.0, 0.33)
+            seq[:, 5] = np.clip(rng.uniform(0.06, 0.25, size=TIME_STEPS) * (0.6 + 0.4 * light_level), 0.0, 0.27)
+            seq[:, 2] = np.clip(rng.uniform(0.04, 0.20, size=TIME_STEPS), 0.0, 0.24)
+            seq[:, 24] = np.clip(rng.uniform(0.05, 0.24, size=TIME_STEPS) * (0.6 + 0.4 * light_level), 0.0, 0.26)
+            seq[:, 25] = np.clip(rng.uniform(0.05, 0.25, size=TIME_STEPS), 0.0, 0.28)
+            seq[:, 26] = np.clip(rng.uniform(0.0, 0.15, size=TIME_STEPS), 0.0, 0.18)
+            if rng.random() < 0.35:
+                t0, t1 = _pick_window(rng, 1, 2, prefer_recent_prob=0.2)
+                seq[t0:t1, 0] = rng.uniform(0.05, 0.20, size=t1 - t0)
+        else:
+            # Hard negative 5: Easy MCQ quick click, normal mouse near edge, benign posture lean (zero flips/hijack)
+            seq, _ = _make_base_sequence_v7(rng, force_dim_light=False)
+            t0, t1 = _pick_window(rng, 1, 3, prefer_recent_prob=0.25)
+            seq[t0:t1, 22] = rng.uniform(0.10, 0.34, size=t1 - t0)
+            seq[t0:t1, 21] = rng.uniform(0.08, 0.28, size=t1 - t0)
+            seq[t0:t1, 19] = rng.uniform(0.05, 0.20, size=t1 - t0)
+            seq[t0:t1, 20] = rng.uniform(0.04, 0.16, size=t1 - t0)
+            seq[t0:t1, 30] = rng.uniform(0.10, 0.30, size=t1 - t0)
+            seq[t0:t1, 25] = rng.uniform(0.10, 0.35, size=t1 - t0)
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 0
+        att_targets[idx] = 1.0 / TIME_STEPS
+        att_weights[idx] = 0.06
+        idx += 1
+
+    # ------------------------------------------------------------------
+    # Class 1: gaze_notes_risk (420 sequences, 8 modes incl. PoseLandmarker)
+    # ------------------------------------------------------------------
+    for i in range(counts[1]):
+        seq, _ = _make_base_sequence_v7(rng)
+        mask = np.zeros(TIME_STEPS, dtype=np.float64)
+        mode = i % 8
+
+        if mode == 0:
+            # Sustained multi-second off-screen gaze + head pose extreme (wall notes / hidden cheat sheet)
+            t0, t1 = _pick_window(rng, 5, 14)
+            seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 3] = _paint_envelope(rng, t1 - t0, 0.50, 1.00)
+            seq[t0:t1, 7] = _paint_envelope(rng, t1 - t0, 0.05, 0.45)
+            mask[t0:t1] = 1.0
+        elif mode == 1:
+            # Book / printed notes detected + gaze down + AutoOEP HOI burst
+            t0, t1 = _pick_window(rng, 3, 11)
+            seq[t0:t1, 7] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.45, 0.98)
+            seq[t0:t1, 3] = _paint_envelope(rng, t1 - t0, 0.35, 0.95)
+            seq[t0:t1, 9] = _paint_envelope(rng, t1 - t0, 0.45, 1.00)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.25, 0.78)
+            mask[t0:t1] = 1.0
+        elif mode == 2:
+            # AutoOEP HOI flipping notes + repeated glancing down
+            t0, t1 = _pick_window(rng, 4, 10)
+            seq[t0:t1, 7] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)
+            seq[t0:t1, 9] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.40, 0.92)
+            seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)
+            seq[t0:t1, 22] = _paint_envelope(rng, t1 - t0, 0.15, 0.55)
+            mask[t0:t1] = 1.0
+        elif mode == 3:
+            # Solo smoking gun: Clear book/notebook detected in frame
+            t0, t1 = _pick_window(rng, 2, 9)
+            seq[t0:t1, 7] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            seq[t0:t1, 2] = rng.uniform(0.05, 0.35, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 4:
+            # Sustained face absence / camera covered / candidate ducks out of frame
+            t0, t1 = _pick_window(rng, 4, 15)
+            seq[t0:t1, 0] = _paint_envelope(rng, t1 - t0, 0.70, 1.00)
+            seq[t0:t1, 2] = rng.uniform(0.10, 0.55, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 5:
+            # Two separate sustained gaze-away blocks
+            t0a = int(rng.integers(1, 10))
+            t1a = min(14, t0a + int(rng.integers(4, 7)))
+            t0b = int(rng.integers(16, 24))
+            t1b = min(TIME_STEPS, t0b + int(rng.integers(4, 7)))
+            for ta, tb in ((t0a, t1a), (t0b, t1b)):
+                seq[ta:tb, 2] = _paint_envelope(rng, tb - ta, 0.55, 1.00)
+                seq[ta:tb, 3] = _paint_envelope(rng, tb - ta, 0.48, 1.00)
+                if rng.random() < 0.5:
+                    seq[ta:tb, 7] = _paint_envelope(rng, tb - ta, 0.30, 0.85)
+                mask[ta:tb] = 1.0
+        elif mode == 6:
+            # NEW v7: PoseLandmarker arm/hands out of sight below desk + missing-limb streak + downward gaze
+            t0, t1 = _pick_window(rng, 4, 13, prefer_recent_prob=0.40)
+            seq[t0:t1, 24] = _paint_envelope(rng, t1 - t0, 0.65, 1.00)  # hands_below_desk_ratio
+            seq[t0:t1, 25] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)  # shoulder_asymmetry_or_slump
+            seq[t0:t1, 26] = _paint_envelope(rng, t1 - t0, 0.60, 1.00)  # body_part_missing_streak
+            seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.48, 0.98)   # gaze_away_ratio
+            seq[t0:t1, 3] = _paint_envelope(rng, t1 - t0, 0.35, 0.90)   # head_pose_extreme_ratio
+            mask[t0:t1] = 1.0
+        else:
+            # NEW v7: Solo sustained arms/wrists below desk + body_part_missing_streak + severe shoulder slump
+            t0, t1 = _pick_window(rng, 4, 13, prefer_recent_prob=0.38)
+            seq[t0:t1, 24] = _paint_envelope(rng, t1 - t0, 0.72, 1.00)
+            seq[t0:t1, 26] = _paint_envelope(rng, t1 - t0, 0.68, 1.00)
+            seq[t0:t1, 25] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 8] = rng.uniform(0.25, 0.75, size=t1 - t0)
+            mask[t0:t1] = 1.0
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 1
+        att_targets[idx] = (mask / mask.sum()).astype(np.float32)
+        att_weights[idx] = 0.35
+        idx += 1
+
+    # ------------------------------------------------------------------
+    # Class 2: secondary_device_risk (420 sequences, 7 modes incl. lap phone)
+    # ------------------------------------------------------------------
+    for i in range(counts[2]):
+        seq, _ = _make_base_sequence_v7(rng)
+        mask = np.zeros(TIME_STEPS, dtype=np.float64)
+        mode = i % 7
+
+        if mode == 0:
+            # Phone detected in primary webcam + HOI + looking down
+            t0, t1 = _pick_window(rng, 2, 10)
+            seq[t0:t1, 6] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 9] = _paint_envelope(rng, t1 - t0, 0.45, 0.98)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.35, 0.92)
+            seq[t0:t1, 2] = _paint_envelope(rng, t1 - t0, 0.25, 0.82)
+            mask[t0:t1] = 1.0
+        elif mode == 1:
+            # Solo smoking gun: Phone flash / appearance (1 to 8s, incl. 1s tail)
+            t0, t1 = _pick_window(rng, 1, 8, prefer_recent_prob=0.38)
+            seq[t0:t1, 6] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 2:
+            # Peripheral companion camera spots phone/tablet + dual-camera disagreement
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 18] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 19] = _paint_envelope(rng, t1 - t0, 0.50, 1.00)
+            seq[t0:t1, 6] = rng.uniform(0.0, 0.35, size=t1 - t0)
+            seq[t0:t1, 22] = rng.uniform(0.15, 0.65, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 3:
+            # Solo smoking gun: Companion smartphone picked up / tilted / backgrounded / disconnected
+            t0, t1 = _pick_window(rng, 1, 14, prefer_recent_prob=0.40)
+            seq[t0:t1, 17] = _paint_envelope(rng, t1 - t0, 0.60, 1.00)
+            if rng.random() < 0.45:
+                seq[t0:t1, 22] = _paint_envelope(rng, t1 - t0, 0.30, 0.92)
+            mask[t0:t1] = 1.0
+        elif mode == 4:
+            # Dual-camera disagreement (front calm while peripheral cam detects desk activity/phone)
+            t0, t1 = _pick_window(rng, 3, 11)
+            seq[t0:t1, 19] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            seq[t0:t1, 18] = _paint_envelope(rng, t1 - t0, 0.48, 0.98)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.30, 0.85)
+            mask[t0:t1] = 1.0
+        elif mode == 5:
+            # Combined primary phone + companion tamper + HOI
+            t0, t1 = _pick_window(rng, 2, 10)
+            seq[t0:t1, 6] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 17] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 9] = _paint_envelope(rng, t1 - t0, 0.40, 0.95)
+            seq[t0:t1, 18] = _paint_envelope(rng, t1 - t0, 0.40, 0.95)
+            mask[t0:t1] = 1.0
+        else:
+            # NEW v7: Lap phone hidden below desk (pose arms below desk + phone/companion object + HOI)
+            t0, t1 = _pick_window(rng, 3, 11, prefer_recent_prob=0.35)
+            seq[t0:t1, 6] = _paint_envelope(rng, t1 - t0, 0.60, 1.00)
+            seq[t0:t1, 9] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)
+            seq[t0:t1, 24] = _paint_envelope(rng, t1 - t0, 0.55, 0.98)
+            seq[t0:t1, 26] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)
+            if rng.random() < 0.5:
+                seq[t0:t1, 18] = _paint_envelope(rng, t1 - t0, 0.50, 0.98)
+            mask[t0:t1] = 1.0
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 2
+        att_targets[idx] = (mask / mask.sum()).astype(np.float32)
+        att_weights[idx] = 0.35
+        idx += 1
+
+    # ------------------------------------------------------------------
+    # Class 3: external_assistance_audio (420 sequences)
+    # ------------------------------------------------------------------
+    for i in range(counts[3]):
+        seq, _ = _make_base_sequence_v7(rng)
+        mask = np.zeros(TIME_STEPS, dtype=np.float64)
+        mode = i % 6
+
+        if mode == 0:
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 11] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 1:
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.50, 1.00)
+            seq[t0:t1, 12] = _paint_envelope(rng, t1 - t0, 0.60, 1.00)
+            seq[t0:t1, 11] = rng.uniform(0.0, 0.25, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 2:
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 11] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 12] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 22] = rng.uniform(0.15, 0.70, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 3:
+            t0, t1 = _pick_window(rng, 3, 10)
+            seq[t0:t1, 8] = _paint_envelope(rng, t1 - t0, 0.48, 0.96)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.45, 0.96)
+            seq[t0:t1, 11] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 12] = rng.uniform(0.25, 0.85, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 4:
+            t0, t1 = _pick_window(rng, 2, 10)
+            seq[t0:t1, 12] = _paint_envelope(rng, t1 - t0, 0.65, 1.00)
+            seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.35, 0.92)
+            mask[t0:t1] = 1.0
+        else:
+            t0, t1 = _pick_window(rng, 3, 11, prefer_recent_prob=0.35)
+            seq[t0:t1, 1] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            seq[t0:t1, 4] = rng.uniform(0.02, 0.18, size=t1 - t0)
+            seq[t0:t1, 5] = rng.uniform(0.01, 0.14, size=t1 - t0)
+            if rng.random() < 0.45:
+                seq[t0:t1, 10] = _paint_envelope(rng, t1 - t0, 0.35, 0.90)
+                seq[t0:t1, 11] = _paint_envelope(rng, t1 - t0, 0.35, 0.90)
+            mask[t0:t1] = 1.0
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 3
+        att_targets[idx] = (mask / mask.sum()).astype(np.float32)
+        att_weights[idx] = 0.35
+        idx += 1
+
+    # ------------------------------------------------------------------
+    # Class 4: browser_environment_violation (420 sequences, 10 modes incl. OS/HW/Behavioral)
+    # ------------------------------------------------------------------
+    for i in range(counts[4]):
+        seq, _ = _make_base_sequence_v7(rng)
+        mask = np.zeros(TIME_STEPS, dtype=np.float64)
+        mode = i % 10
+
+        if mode == 0:
+            # Tab switch / window blur + fullscreen exit + clipboard paste
+            t0, t1 = _pick_window(rng, 2, 10, prefer_recent_prob=0.35)
+            seq[t0:t1, 13] = _paint_envelope(rng, t1 - t0, 0.52, 1.00)
+            seq[t0:t1, 14] = _paint_envelope(rng, t1 - t0, 0.40, 1.00)
+            seq[t0:t1, 15] = _paint_envelope(rng, t1 - t0, 0.25, 0.95)
+            seq[t0:t1, 22] = rng.uniform(0.20, 0.85, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 1:
+            # Clipboard / DevTools / synthetic input + keystroke rhythm anomaly
+            t0, t1 = _pick_window(rng, 2, 10)
+            seq[t0:t1, 15] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 21] = _paint_envelope(rng, t1 - t0, 0.50, 1.00)
+            seq[t0:t1, 22] = _paint_envelope(rng, t1 - t0, 0.35, 0.95)
+            mask[t0:t1] = 1.0
+        elif mode == 2:
+            # Virtual camera / multi-monitor / VM renderer spoof
+            if rng.random() < 0.55:
+                t0, t1 = 0, TIME_STEPS
+            else:
+                t0, t1 = _pick_window(rng, 5, 18)
+            seq[t0:t1, 16] = _paint_envelope(rng, t1 - t0, 0.88, 1.00)
+            if rng.random() < 0.4:
+                seq[t0:t1, 13] = rng.uniform(0.15, 0.70, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        elif mode == 3:
+            # Invisible OS-level AI overlay behavioral triad (off-DOM gaze + rapid answer + synthetic keystroke)
+            t0, t1 = _pick_window(rng, 3, 12, prefer_recent_prob=0.35)
+            seq[t0:t1, 20] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            seq[t0:t1, 22] = _paint_envelope(rng, t1 - t0, 0.45, 1.00)
+            seq[t0:t1, 21] = _paint_envelope(rng, t1 - t0, 0.40, 0.98)
+            mask[t0:t1] = 1.0
+        elif mode == 4:
+            # Solo smoking guns: tab_blur OR fullscreen_exit OR clipboard/devtools
+            t0, t1 = _pick_window(rng, 2, 10, prefer_recent_prob=0.35)
+            sub = (i // 10) % 3
+            if sub == 0:
+                seq[t0:t1, 13] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            elif sub == 1:
+                seq[t0:t1, 14] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            else:
+                seq[t0:t1, 15] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+                seq[t0:t1, 21] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)
+            mask[t0:t1] = 1.0
+        elif mode == 5:
+            # NEW v7: Desktop Sentinel OS overlay / local LLM port (:11434/:1234) + off-DOM gaze + hijack
+            t0, t1 = _pick_window(rng, 3, 13, prefer_recent_prob=0.40)
+            seq[t0:t1, 27] = _paint_envelope(rng, t1 - t0, 0.78, 1.00)  # os_overlay_or_llm_port_flag
+            seq[t0:t1, 20] = _paint_envelope(rng, t1 - t0, 0.55, 0.98)  # overlay_gaze_dom_mismatch
+            seq[t0:t1, 29] = _paint_envelope(rng, t1 - t0, 0.45, 0.95)  # foreground_focus_hijack_ratio
+            seq[t0:t1, 22] = rng.uniform(0.35, 0.92, size=t1 - t0)      # answer_latency_anomaly
+            mask[t0:t1] = 1.0
+        elif mode == 6:
+            # NEW v7: Solo OS capture-excluded overlay or local LLM port (:11434/:1234)
+            if rng.random() < 0.35:
+                t0, t1 = 0, TIME_STEPS
+            else:
+                t0, t1 = _pick_window(rng, 3, 14, prefer_recent_prob=0.40)
+            seq[t0:t1, 27] = _paint_envelope(rng, t1 - t0, 0.80, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 7:
+            # NEW v7: Hardware USB capture card / Elgato / DisplayLink / HDMI hot-plug
+            if rng.random() < 0.30:
+                t0, t1 = 0, TIME_STEPS
+            else:
+                t0, t1 = _pick_window(rng, 3, 14, prefer_recent_prob=0.38)
+            seq[t0:t1, 28] = _paint_envelope(rng, t1 - t0, 0.80, 1.00)  # hardware_capture_vdd_flag
+            if rng.random() < 0.5:
+                seq[t0:t1, 16] = _paint_envelope(rng, t1 - t0, 0.65, 1.00)
+            if rng.random() < 0.4:
+                seq[t0:t1, 30] = _paint_envelope(rng, t1 - t0, 0.50, 0.95)
+            mask[t0:t1] = 1.0
+        elif mode == 8:
+            # NEW v7: OS active foreground window focus hijack + blur/answer flip
+            t0, t1 = _pick_window(rng, 3, 12, prefer_recent_prob=0.38)
+            seq[t0:t1, 29] = _paint_envelope(rng, t1 - t0, 0.68, 1.00)  # foreground_focus_hijack_ratio
+            seq[t0:t1, 13] = _paint_envelope(rng, t1 - t0, 0.40, 0.95)  # tab_blur_norm
+            if rng.random() < 0.6:
+                seq[t0:t1, 31] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)  # post_leave_answer_flip_score
+            mask[t0:t1] = 1.0
+        else:
+            # NEW v7: Second-monitor cursor edge-exit bias + deterministic post-leave answer flip causality
+            t0, t1 = _pick_window(rng, 3, 12, prefer_recent_prob=0.38)
+            seq[t0:t1, 30] = _paint_envelope(rng, t1 - t0, 0.68, 1.00)  # cursor_edge_exit_bias
+            seq[t0:t1, 31] = _paint_envelope(rng, t1 - t0, 0.65, 1.00)  # post_leave_answer_flip_score
+            if rng.random() < 0.55:
+                seq[t0:t1, 13] = _paint_envelope(rng, t1 - t0, 0.35, 0.90)
+            if rng.random() < 0.45:
+                seq[t0:t1, 22] = _paint_envelope(rng, t1 - t0, 0.35, 0.92)
+            mask[t0:t1] = 1.0
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 4
+        att_targets[idx] = (mask / mask.sum()).astype(np.float32)
+        att_weights[idx] = 0.35
+        idx += 1
+
+    # ------------------------------------------------------------------
+    # Class 5: impersonation_spoof_risk (420 sequences)
+    # ------------------------------------------------------------------
+    for i in range(counts[5]):
+        seq, _ = _make_base_sequence_v7(rng)
+        mask = np.zeros(TIME_STEPS, dtype=np.float64)
+        mode = i % 6
+
+        if mode == 0:
+            t0, t1 = _pick_window(rng, 3, 18, prefer_recent_prob=0.35)
+            seq[t0:t1, 4] = _paint_envelope(rng, t1 - t0, 0.62, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 1:
+            t0, t1 = _pick_window(rng, 2, 16, prefer_recent_prob=0.35)
+            seq[t0:t1, 5] = _paint_envelope(rng, t1 - t0, 0.60, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 2:
+            t0, t1 = _pick_window(rng, 3, 14, prefer_recent_prob=0.38)
+            seq[t0:t1, 5] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 4] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 3:
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 1] = _paint_envelope(rng, t1 - t0, 0.48, 1.00)
+            seq[t0:t1, 4] = _paint_envelope(rng, t1 - t0, 0.55, 1.00)
+            mask[t0:t1] = 1.0
+        elif mode == 4:
+            t0, t1 = _pick_window(rng, 3, 12)
+            seq[t0:t1, 1] = _paint_envelope(rng, t1 - t0, 0.45, 0.98)
+            seq[t0:t1, 5] = _paint_envelope(rng, t1 - t0, 0.58, 1.00)
+            seq[t0:t1, 4] = rng.uniform(0.35, 0.90, size=t1 - t0)
+            mask[t0:t1] = 1.0
+        else:
+            t0, t1 = _pick_window(rng, 5, 15, prefer_recent_prob=0.40)
+            seq[t0 : min(t0 + 2, t1), 0] = rng.uniform(0.55, 0.95, size=min(2, t1 - t0))
+            seq[t0:t1, 4] = _paint_envelope(rng, t1 - t0, 0.64, 1.00)
+            seq[t0:t1, 5] = rng.uniform(0.25, 0.85, size=t1 - t0)
+            mask[t0:t1] = 1.0
+
+        X[idx] = np.clip(seq, 0.0, 1.0).astype(np.float32)
+        y[idx] = 5
+        att_targets[idx] = (mask / mask.sum()).astype(np.float32)
+        att_weights[idx] = 0.35
+        idx += 1
+
+    assert idx == n_total
+    return X, y, att_targets, att_weights
+
+
 def stratified_split(X, y, att_targets, att_weights, val_ratio: float = 0.20, seed: int = SEED + 1):
     rng = np.random.default_rng(seed)
     train_idx, val_idx = [], []
@@ -569,30 +1050,35 @@ def _im2col_conv1d(x_ncl: np.ndarray, pad: int, dilation: int) -> np.ndarray:
     return col
 
 
-def init_params(seed: int = SEED + 7) -> dict[str, np.ndarray]:
+def init_params(
+    seed: int = SEED + 7,
+    input_features: int = INPUT_FEATURES,
+    conv_channels: int = CONV_CHANNELS,
+    attn_dim: int = ATTN_DIM,
+) -> dict[str, np.ndarray]:
     rng = np.random.default_rng(seed)
-    s_c1 = math.sqrt(2.0 / (INPUT_FEATURES * KERNEL_SIZE))
-    s_c2 = math.sqrt(2.0 / (CONV_CHANNELS * KERNEL_SIZE))
-    s_a1 = math.sqrt(1.0 / CONV_CHANNELS)
-    s_a2 = math.sqrt(1.0 / ATTN_DIM)
-    s_cl = math.sqrt(2.0 / (CONV_CHANNELS + NUM_CLASSES))
+    s_c1 = math.sqrt(2.0 / (input_features * KERNEL_SIZE))
+    s_c2 = math.sqrt(2.0 / (conv_channels * KERNEL_SIZE))
+    s_a1 = math.sqrt(1.0 / conv_channels)
+    s_a2 = math.sqrt(1.0 / attn_dim)
+    s_cl = math.sqrt(2.0 / (conv_channels + NUM_CLASSES))
     return {
-        "W_conv1": rng.normal(0.0, s_c1, size=(CONV_CHANNELS, INPUT_FEATURES, KERNEL_SIZE)),
-        "b_conv1": np.zeros((CONV_CHANNELS,), dtype=np.float64),
-        "W_conv2": rng.normal(0.0, s_c2, size=(CONV_CHANNELS, CONV_CHANNELS, KERNEL_SIZE)),
-        "b_conv2": np.zeros((CONV_CHANNELS,), dtype=np.float64),
-        "W_att1": rng.normal(0.0, s_a1, size=(CONV_CHANNELS, ATTN_DIM)),
-        "b_att1": np.zeros((ATTN_DIM,), dtype=np.float64),
-        "W_att2": rng.normal(0.0, s_a2, size=(ATTN_DIM, 1)),
+        "W_conv1": rng.normal(0.0, s_c1, size=(conv_channels, input_features, KERNEL_SIZE)),
+        "b_conv1": np.zeros((conv_channels,), dtype=np.float64),
+        "W_conv2": rng.normal(0.0, s_c2, size=(conv_channels, conv_channels, KERNEL_SIZE)),
+        "b_conv2": np.zeros((conv_channels,), dtype=np.float64),
+        "W_att1": rng.normal(0.0, s_a1, size=(conv_channels, attn_dim)),
+        "b_att1": np.zeros((attn_dim,), dtype=np.float64),
+        "W_att2": rng.normal(0.0, s_a2, size=(attn_dim, 1)),
         "b_att2": np.zeros((1,), dtype=np.float64),
-        "W_cls": rng.normal(0.0, s_cl, size=(CONV_CHANNELS, NUM_CLASSES)),
+        "W_cls": rng.normal(0.0, s_cl, size=(conv_channels, NUM_CLASSES)),
         "b_cls": np.zeros((NUM_CLASSES,), dtype=np.float64),
     }
 
 
 def forward_batch(X_batch: np.ndarray, params: dict[str, np.ndarray], return_cache: bool = False):
     """Exact forward pass matching the exported ONNX graph."""
-    x_ncl = np.transpose(X_batch, (0, 2, 1))  # [B, 24, 30]
+    x_ncl = np.transpose(X_batch, (0, 2, 1))  # [B, F, 30]
 
     # Conv1D_1 (k=3, pad=1, dil=1) + ReLU
     x1_col = _im2col_conv1d(x_ncl, pad=1, dilation=1)
@@ -604,17 +1090,17 @@ def forward_batch(X_batch: np.ndarray, params: dict[str, np.ndarray], return_cac
     z2 = np.einsum("bikt,oik->bot", a1_col, params["W_conv2"]) + params["b_conv2"][None, :, None]
     a2 = np.maximum(0.0, z2)
 
-    # Transpose back -> H [B, 30, 24]
+    # Transpose back -> H [B, 30, C]
     H = np.transpose(a2, (0, 2, 1))
 
     # Additive Temporal Attention
-    u_pre = H @ params["W_att1"] + params["b_att1"]  # [B, 30, 12]
+    u_pre = H @ params["W_att1"] + params["b_att1"]  # [B, 30, A]
     u = np.tanh(u_pre)
     e_3d = u @ params["W_att2"] + params["b_att2"]   # [B, 30, 1]
     e = e_3d[:, :, 0]                                # [B, 30]
     attn = _softmax_2d(e)                            # [B, 30]
 
-    # Attention-Weighted Context Pool -> ctx [B, 24]
+    # Attention-Weighted Context Pool -> ctx [B, C]
     ctx = np.einsum("bt,btc->bc", attn, H)
 
     # Classifier Head -> probs [B, 6]
@@ -633,6 +1119,7 @@ def forward_batch(X_batch: np.ndarray, params: dict[str, np.ndarray], return_cac
         "u": u,
         "attn": attn,
         "ctx": ctx,
+        "logits": logits,
         "probs": probs,
     }
     return probs, attn, cache
@@ -647,6 +1134,7 @@ def backward_batch(
     label_smoothing: float = 0.03,
 ) -> dict[str, np.ndarray]:
     B = y_batch.shape[0]
+    conv_channels = params["W_conv2"].shape[0]
     probs = cache["probs"]
     attn = cache["attn"]
     ctx = cache["ctx"]
@@ -661,7 +1149,7 @@ def backward_batch(
     grads = {}
     grads["W_cls"] = ctx.T @ dlogits
     grads["b_cls"] = np.sum(dlogits, axis=0)
-    dctx = dlogits @ params["W_cls"].T  # [B, 24]
+    dctx = dlogits @ params["W_cls"].T  # [B, C]
 
     # Backprop through context pool: ctx[b, c] = sum_t attn[b, t] * H[b, t, c]
     dH_ctx = attn[:, :, None] * dctx[:, None, :]
@@ -683,7 +1171,7 @@ def backward_batch(
     grads["b_att1"] = np.sum(du_pre, axis=(0, 1))
     dH_att = du_pre @ params["W_att1"].T
 
-    # Merge gradients into H -> transpose back to [B, 24, 30]
+    # Merge gradients into H -> transpose back to [B, C, 30]
     dH = dH_ctx + dH_att
     da2 = np.transpose(dH, (0, 2, 1))
 
@@ -693,7 +1181,7 @@ def backward_batch(
     grads["b_conv2"] = np.sum(dz2, axis=(0, 2))
 
     da1_col = np.einsum("bot,oik->bikt", dz2, params["W_conv2"])
-    da1_pad = np.zeros((B, CONV_CHANNELS, TIME_STEPS + 4), dtype=np.float64)
+    da1_pad = np.zeros((B, conv_channels, TIME_STEPS + 4), dtype=np.float64)
     for k in range(KERNEL_SIZE):
         offset = k * 2
         da1_pad[:, :, offset : offset + TIME_STEPS] += da1_col[:, :, k, :]
@@ -706,11 +1194,15 @@ def backward_batch(
     return grads
 
 
-def verify_gradients():
+def verify_gradients(
+    input_features: int = INPUT_FEATURES,
+    conv_channels: int = CONV_CHANNELS,
+    attn_dim: int = ATTN_DIM,
+):
     """Finite-difference sanity check proving exact analytical gradients."""
     rng = np.random.default_rng(123)
-    params = init_params(99)
-    Xb = rng.uniform(0.0, 1.0, size=(2, TIME_STEPS, INPUT_FEATURES))
+    params = init_params(99, input_features=input_features, conv_channels=conv_channels, attn_dim=attn_dim)
+    Xb = rng.uniform(0.0, 1.0, size=(2, TIME_STEPS, input_features))
     yb = np.array([2, 5], dtype=np.int64)
     att_t = np.zeros((2, TIME_STEPS), dtype=np.float64)
     att_t[0, 10:15] = 0.2
@@ -747,6 +1239,80 @@ def verify_gradients():
                 max_err = err
     assert max_err < 1e-5, f"Gradient check failed: max_err={max_err}"
     return max_err
+
+
+def compute_ece(probs: np.ndarray, y: np.ndarray, n_bins: int = 15) -> float:
+    """Expected Calibration Error (ECE) over top-class confidences."""
+    confidences = np.max(probs, axis=1)
+    preds = np.argmax(probs, axis=1)
+    correct = (preds == y).astype(np.float64)
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = len(y)
+    for b in range(n_bins):
+        lo, hi = bins[b], bins[b + 1]
+        in_bin = (confidences > lo) & (confidences <= hi) if b > 0 else (confidences >= lo) & (confidences <= hi)
+        cnt = int(np.sum(in_bin))
+        if cnt > 0:
+            avg_conf = float(np.mean(confidences[in_bin]))
+            avg_acc = float(np.mean(correct[in_bin]))
+            ece += (cnt / n) * abs(avg_acc - avg_conf)
+    return float(ece)
+
+
+def calibrate_temperature(val_data, params: dict[str, np.ndarray], cal_smoothing: float = 0.012):
+    """
+    Guo et al. (2017) post-hoc temperature scaling on validation logits.
+    Optimizes T in [0.80, 2.50] against mildly smoothed targets so probabilities remain
+    genuinely calibrated (avoiding over-sharp step functions that erase CheatBench ATTEMPT
+    uncertainty bands). Folds optimal T* directly into W_cls and b_cls (W_cls / T*, b_cls / T*)
+    so the exported ONNX graph needs zero extra ops and maintains exact float32 parity.
+    """
+    X_val, y_val, _, _ = val_data
+    probs_pre, _, cache = forward_batch(X_val.astype(np.float64), params, return_cache=True)
+    logits = cache["logits"]
+    n = len(y_val)
+    nll_pre = float(-np.mean(np.log(np.clip(probs_pre[np.arange(n), y_val], 1e-12, 1.0))))
+    ece_pre = compute_ece(probs_pre, y_val)
+
+    y_cal = np.full((n, NUM_CLASSES), cal_smoothing / (NUM_CLASSES - 1), dtype=np.float64)
+    y_cal[np.arange(n), y_val] = 1.0 - cal_smoothing
+
+    def eval_temp(T: float) -> float:
+        p = _softmax_2d(logits / T)
+        return float(-np.mean(np.sum(y_cal * np.log(np.clip(p, 1e-12, 1.0)), axis=1)))
+
+    # Coarse grid search + fine golden-section refinement in [0.80, 2.50]
+    grid = np.linspace(0.80, 2.50, 171)
+    losses = [eval_temp(float(t)) for t in grid]
+    best_i = int(np.argmin(losses))
+    lo = float(grid[max(0, best_i - 1)])
+    hi = float(grid[min(len(grid) - 1, best_i + 1)])
+    phi = (math.sqrt(5.0) - 1.0) / 2.0
+    for _ in range(36):
+        c = hi - phi * (hi - lo)
+        d = lo + phi * (hi - lo)
+        if eval_temp(c) < eval_temp(d):
+            hi = d
+        else:
+            lo = c
+    best_T = 0.5 * (lo + hi)
+
+    calibrated = {k: arr.copy() for k, arr in params.items()}
+    calibrated["W_cls"] = calibrated["W_cls"] / best_T
+    calibrated["b_cls"] = calibrated["b_cls"] / best_T
+
+    probs_post, _ = forward_batch(X_val.astype(np.float64), calibrated, return_cache=False)
+    nll_post = float(-np.mean(np.log(np.clip(probs_post[np.arange(n), y_val], 1e-12, 1.0))))
+    ece_post = compute_ece(probs_post, y_val)
+
+    return calibrated, {
+        "temperature": round(best_T, 5),
+        "valNllPreCal": round(nll_pre, 5),
+        "valNllPostCal": round(nll_post, 5),
+        "valEcePreCal": round(ece_pre, 5),
+        "valEcePostCal": round(ece_post, 5),
+    }
 
 
 def evaluate_split(split_data, params):
@@ -786,9 +1352,18 @@ def train_tcn_attention(
     lr: float = 0.0045,
     l2: float = 1.5e-3,
     label_smoothing: float = 0.03,
+    input_features: int = INPUT_FEATURES,
+    conv_channels: int = CONV_CHANNELS,
+    attn_dim: int = ATTN_DIM,
+    seed: int = SEED,
 ):
-    rng = np.random.default_rng(SEED + 19)
-    params = init_params(SEED + 7)
+    rng = np.random.default_rng(seed + 19)
+    params = init_params(
+        seed + 7,
+        input_features=input_features,
+        conv_channels=conv_channels,
+        attn_dim=attn_dim,
+    )
     m = {k: np.zeros_like(v) for k, v in params.items()}
     v = {k: np.zeros_like(val) for k, val in params.items()}
     beta1, beta2, eps = 0.9, 0.999, 1e-8
@@ -955,10 +1530,17 @@ def _make_node_proto(op_type: str, inputs: list[str], outputs: list[str], name: 
     return bytes(buf)
 
 
-def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
+def serialize_onnx_tcn_attention(
+    params_f32: dict[str, np.ndarray],
+    input_features: int = INPUT_FEATURES,
+    graph_name: str = "VeritasTemporalTCNAttention",
+    producer_version: str = "2.0.0",
+    model_version: int = 2,
+    doc_string: str | None = None,
+) -> bytes:
     """
     Serialize the 1D Dilated TCN + Additive Temporal Attention graph to valid ONNX IR v7 / Opset 13.
-      Input:   "sequence"          float32 [1, 30, 24]
+      Input:   "sequence"          float32 [1, 30, F]
       Outputs: "probabilities"     float32 [1, 6]
                "attention_weights" float32 [1, 30]
     """
@@ -978,7 +1560,7 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
     ]
 
     nodes = [
-        # 1. Transpose [1, 30, 24] -> [1, 24, 30]
+        # 1. Transpose [1, 30, F] -> [1, F, 30]
         _make_node_proto(
             "Transpose",
             ["sequence"],
@@ -986,7 +1568,7 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
             "transpose_in",
             attrs=[_make_ints_attribute_proto("perm", [0, 2, 1])],
         ),
-        # 2. Conv1D_1 (in=24, out=24, k=3, pad=1, dil=1) + Relu
+        # 2. Conv1D_1 (in=F, out=C, k=3, pad=1, dil=1) + Relu
         _make_node_proto(
             "Conv",
             ["x_ncl", "W_conv1", "b_conv1"],
@@ -1001,7 +1583,7 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
             ],
         ),
         _make_node_proto("Relu", ["conv1_out"], ["relu1_out"], "relu_1"),
-        # 3. Conv1D_2 (in=24, out=24, k=3, pad=2, dil=2) + Relu
+        # 3. Conv1D_2 (in=C, out=C, k=3, pad=2, dil=2) + Relu
         _make_node_proto(
             "Conv",
             ["relu1_out", "W_conv2", "b_conv2"],
@@ -1016,7 +1598,7 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
             ],
         ),
         _make_node_proto("Relu", ["conv2_out"], ["relu2_out"], "relu_2"),
-        # 4. Transpose [1, 24, 30] -> H [1, 30, 24]
+        # 4. Transpose [1, C, 30] -> H [1, 30, C]
         _make_node_proto(
             "Transpose",
             ["relu2_out"],
@@ -1038,11 +1620,11 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
             "att_softmax",
             attrs=[_make_int_attribute_proto("axis", 1)],
         ),
-        # 6. Attention-Weighted Temporal Context Pool -> ctx [1, 24]
+        # 6. Attention-Weighted Temporal Context Pool -> ctx [1, C]
         _make_node_proto("Unsqueeze", ["attention_weights", "axes_1"], ["att_3d"], "ctx_unsqueeze"),
         _make_node_proto("MatMul", ["att_3d", "H"], ["ctx_3d"], "ctx_matmul"),
         _make_node_proto("Squeeze", ["ctx_3d", "axes_1"], ["ctx"], "ctx_squeeze"),
-        # 7. Classifier Head -> probabilities [1, 6]
+        # 7. Classifier Head (Temperature-Calibrated for v7) -> probabilities [1, 6]
         _make_node_proto("MatMul", ["ctx", "W_cls"], ["logits_mm"], "cls_matmul"),
         _make_node_proto("Add", ["logits_mm", "b_cls"], ["logits"], "cls_add"),
         _make_node_proto(
@@ -1054,19 +1636,19 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
         ),
     ]
 
+    graph_doc = (
+        doc_string
+        or f"VeritasProctor v{producer_version} 1D Dilated TCN + Additive Temporal Attention [1,{TIME_STEPS},{input_features}] -> [1,6] + [1,{TIME_STEPS}]."
+    )
+
     graph_buf = bytearray()
     for node in nodes:
         graph_buf.extend(_field_bytes(1, node))
-    graph_buf.extend(_field_string(2, "VeritasTemporalTCNAttention"))
+    graph_buf.extend(_field_string(2, graph_name))
     for init in initializers:
         graph_buf.extend(_field_bytes(5, init))
-    graph_buf.extend(
-        _field_string(
-            10,
-            "VeritasProctor v2.0 1D Dilated TCN + Additive Temporal Attention Pooling [1,30,24] -> [1,6] + [1,30].",
-        )
-    )
-    graph_buf.extend(_field_bytes(11, _make_value_info_proto("sequence", [1, TIME_STEPS, INPUT_FEATURES], 1)))
+    graph_buf.extend(_field_string(10, graph_doc))
+    graph_buf.extend(_field_bytes(11, _make_value_info_proto("sequence", [1, TIME_STEPS, input_features], 1)))
     graph_buf.extend(_field_bytes(12, _make_value_info_proto("probabilities", [1, NUM_CLASSES], 1)))
     graph_buf.extend(_field_bytes(12, _make_value_info_proto("attention_weights", [1, TIME_STEPS], 1)))
 
@@ -1076,21 +1658,17 @@ def serialize_onnx_tcn_attention(params_f32: dict[str, np.ndarray]) -> bytes:
     model_buf = bytearray()
     model_buf.extend(_field_varint(1, 7))  # ir_version = 7
     model_buf.extend(_field_string(2, "veritas-proctor-edge-ml"))
-    model_buf.extend(_field_string(3, "2.0.0"))
+    model_buf.extend(_field_string(3, producer_version))
     model_buf.extend(_field_string(4, "edu.southerncollege.veritasproctor"))
-    model_buf.extend(_field_varint(5, 2))  # model_version = 2
-    model_buf.extend(
-        _field_string(
-            6,
-            "CHEESE/AutoOEP-inspired 1D Dilated TCN + Additive Temporal Attention ONNX Integrity Model.",
-        )
-    )
+    model_buf.extend(_field_varint(5, model_version))
+    model_buf.extend(_field_string(6, graph_doc))
     model_buf.extend(_field_bytes(7, bytes(graph_buf)))
     model_buf.extend(_field_bytes(8, opset_proto))
     return bytes(model_buf)
 
 
-def main():
+def train_and_export_v2():
+    """Original v2.0 30x24 trainer & exporter (only invoked via --v2)."""
     repo_root = Path(__file__).resolve().parent.parent
     onnx_out = repo_root / "client" / "public" / "models" / "integrity_temporal_tcn.onnx"
     weights_out = repo_root / "client" / "src" / "engines" / "temporalTcnWeights.json"
@@ -1098,16 +1676,23 @@ def main():
     onnx_out.parent.mkdir(parents=True, exist_ok=True)
     weights_out.parent.mkdir(parents=True, exist_ok=True)
 
-    grad_err = verify_gradients()
-    print(f"Analytical gradient check passed (max_err={grad_err:.2e})")
+    grad_err = verify_gradients(INPUT_FEATURES, CONV_CHANNELS, ATTN_DIM)
+    print(f"[v2] Analytical gradient check passed (max_err={grad_err:.2e})")
 
-    print("Generating 2,400 realistic 30-second multimodal temporal sequences [2400, 30, 24]...")
+    print("[v2] Generating 2,400 realistic 30-second multimodal temporal sequences [2400, 30, 24]...")
     X, y, att_targets, att_weights = generate_temporal_dataset(n_total=2400, seed=SEED)
     train_data, val_data = stratified_split(X, y, att_targets, att_weights, val_ratio=0.20, seed=SEED + 1)
-    print(f"Stratified split: {len(train_data[1])} train / {len(val_data[1])} validation sequences")
+    print(f"[v2] Stratified split: {len(train_data[1])} train / {len(val_data[1])} validation sequences")
 
-    print("Training 1D Dilated TCN (24->24 d=1 -> 24 d=2) + Additive Temporal Attention (24->12->1) -> 6 classes...")
-    best_params = train_tcn_attention(train_data, val_data)
+    print("[v2] Training 1D Dilated TCN (24->24 d=1 -> 24 d=2) + Additive Temporal Attention (24->12->1) -> 6 classes...")
+    best_params = train_tcn_attention(
+        train_data,
+        val_data,
+        input_features=INPUT_FEATURES,
+        conv_channels=CONV_CHANNELS,
+        attn_dim=ATTN_DIM,
+        seed=SEED,
+    )
 
     # Quantize strictly to IEEE-754 float32 so ONNX binary & JS fallback match bit-for-bit
     params_f32 = {k: arr.astype(np.float32) for k, arr in best_params.items()}
@@ -1116,7 +1701,7 @@ def main():
     tr_acc, tr_loss, _, tr_loc, tr_mass = evaluate_split(train_data, params_eval)
     val_acc, val_loss, val_conf, val_loc, val_mass = evaluate_split(val_data, params_eval)
 
-    print("\n=== Final Float32 TCN-Attention Evaluation ===")
+    print("\n=== Final Float32 v2.0 TCN-Attention Evaluation ===")
     print(f"Train Accuracy:      {tr_acc * 100:.2f}% (loss={tr_loss:.4f}, attn_loc_hit={tr_loc*100:.1f}%, win_mass={tr_mass:.3f})")
     print(f"Validation Accuracy: {val_acc * 100:.2f}% (loss={val_loss:.4f}, attn_loc_hit={val_loc*100:.1f}%, win_mass={val_mass:.3f})")
     print("Validation Confusion Matrix (rows=true, cols=pred):")
@@ -1129,36 +1714,26 @@ def main():
     phone_seq = np.zeros((1, TIME_STEPS, INPUT_FEATURES), dtype=np.float32)
     phone_seq[0, :, 4] = 0.06
     phone_seq[0, :, 5] = 0.03
-    phone_seq[0, 18:24, 6] = 0.91   # phone_object_conf at seconds 18..23
-    phone_seq[0, 18:24, 9] = 0.80   # hand_object_interaction
-    phone_seq[0, 18:24, 8] = 0.65   # hand_suspicious_ratio
+    phone_seq[0, 18:24, 6] = 0.91
+    phone_seq[0, 18:24, 9] = 0.80
+    phone_seq[0, 18:24, 8] = 0.65
     p_phone, a_phone = forward_batch(phone_seq.astype(np.float64), params_eval)
     phone_peak = int(np.argmax(a_phone[0]))
-    print(
-        f"\nLocalization test (phone at s=18..23): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_phone[0]))]} "
-        f"(p={p_phone[0, 2]:.4f}), argmax(attn)={phone_peak}, mass[17..24]={float(np.sum(a_phone[0, 17:25])):.4f}"
-    )
     assert 17 <= phone_peak <= 24, f"Expected phone attention peak in [17..24], got {phone_peak}"
-    assert int(np.argmax(p_phone[0])) == 2, f"Expected secondary_device_risk (2), got {np.argmax(p_phone[0])}"
+    assert int(np.argmax(p_phone[0])) == 2
 
     dim_seq = np.zeros((1, TIME_STEPS, INPUT_FEATURES), dtype=np.float32)
-    dim_seq[0, :, 23] = 0.80  # lighting_quality_deficit = 0.80
-    dim_seq[0, :, 4] = 0.20   # mild dim-light identity jitter
-    dim_seq[0, :, 5] = 0.16   # mild dim-light liveness grain
-    dim_seq[0, :, 2] = 0.12   # mild dim-light gaze jitter
-    p_dim, a_dim = forward_batch(dim_seq.astype(np.float64), params_eval)
-    print(
-        f"Fairness test (dim lighting=0.80, benign): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_dim[0]))]} "
-        f"(benign={p_dim[0, 0]:.4f}, max_attn={float(np.max(a_dim[0])):.4f})"
-    )
-    assert p_dim[0, 0] > 0.88, f"Expected benign > 0.88 on dim-lighting sequence, got {p_dim[0, 0]:.4f}"
+    dim_seq[0, :, 23] = 0.80
+    dim_seq[0, :, 4] = 0.20
+    dim_seq[0, :, 5] = 0.16
+    dim_seq[0, :, 2] = 0.12
+    p_dim, _ = forward_batch(dim_seq.astype(np.float64), params_eval)
+    assert p_dim[0, 0] > 0.88
 
-    # Export binary ONNX file
-    onnx_bytes = serialize_onnx_tcn_attention(params_f32)
+    onnx_bytes = serialize_onnx_tcn_attention(params_f32, input_features=INPUT_FEATURES)
     onnx_out.write_bytes(onnx_bytes)
-    print(f"\nSaved ONNX TCN-Attention model -> {onnx_out} ({len(onnx_bytes)} bytes)")
+    print(f"\nSaved v2 ONNX TCN-Attention model -> {onnx_out} ({len(onnx_bytes)} bytes)")
 
-    # Export exact float32 weights for deterministic JS fallback
     weights_payload = {
         "modelName": "VeritasTemporalTCNAttention",
         "version": "2.0.0",
@@ -1203,7 +1778,227 @@ def main():
         "b_cls": params_f32["b_cls"].tolist(),
     }
     weights_out.write_text(json.dumps(weights_payload, separators=(",", ":")) + "\n", encoding="utf-8")
-    print(f"Saved JSON weights -> {weights_out} ({os.path.getsize(weights_out)} bytes)")
+    print(f"Saved v2 JSON weights -> {weights_out} ({os.path.getsize(weights_out)} bytes)")
+
+
+def train_and_export_v7():
+    """
+    VeritasProctor v7.0 — 32-Feature Neuro-Symbolic 1D Dilated TCN (32->28->28, d=1,2)
+    + Additive Temporal Attention (28->14->1) + Post-hoc Temperature Calibration.
+    Saves ONLY to integrity_temporal_tcn_v7.onnx & temporalTcnV7Weights.json,
+    leaving integrity_temporal_tcn.onnx [1, 30, 24] 100% untouched!
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    onnx_out = repo_root / "client" / "public" / "models" / "integrity_temporal_tcn_v7.onnx"
+    weights_out = repo_root / "client" / "src" / "engines" / "temporalTcnV7Weights.json"
+
+    onnx_out.parent.mkdir(parents=True, exist_ok=True)
+    weights_out.parent.mkdir(parents=True, exist_ok=True)
+
+    grad_err = verify_gradients(V7_INPUT_FEATURES, V7_CONV_CHANNELS, V7_ATTN_DIM)
+    print(f"[v7] Analytical gradient check passed (32->28->28, attn=14, max_err={grad_err:.2e})")
+
+    print("[v7] Generating 2,800 realistic 30-second x 32-feature multimodal sequences [2800, 30, 32]...")
+    X, y, att_targets, att_weights = generate_temporal_dataset_v7(n_total=2800, seed=SEED + 70)
+    train_data, val_data = stratified_split(X, y, att_targets, att_weights, val_ratio=0.20, seed=SEED + 71)
+    print(f"[v7] Stratified split: {len(train_data[1])} train / {len(val_data[1])} validation sequences")
+
+    print("[v7] Training 1D Dilated TCN (32->28 d=1 -> 28 d=2) + Additive Temporal Attention (28->14->1) -> 6 classes...")
+    best_params = train_tcn_attention(
+        train_data,
+        val_data,
+        epochs=110,
+        batch_size=48,
+        lr=0.0045,
+        l2=1.2e-3,
+        label_smoothing=0.025,
+        input_features=V7_INPUT_FEATURES,
+        conv_channels=V7_CONV_CHANNELS,
+        attn_dim=V7_ATTN_DIM,
+        seed=SEED + 70,
+    )
+
+    # Post-hoc temperature scaling folded cleanly into W_cls and b_cls
+    calibrated_params, cal_metrics = calibrate_temperature(val_data, best_params)
+    print(
+        f"[v7] Temperature Calibration: T*={cal_metrics['temperature']:.4f} | "
+        f"val_NLL {cal_metrics['valNllPreCal']:.4f} -> {cal_metrics['valNllPostCal']:.4f} | "
+        f"val_ECE {cal_metrics['valEcePreCal']:.4f} -> {cal_metrics['valEcePostCal']:.4f}"
+    )
+
+    # Quantize strictly to IEEE-754 float32 so ONNX binary & JS fallback match bit-for-bit (<1e-5)
+    params_f32 = {k: arr.astype(np.float32) for k, arr in calibrated_params.items()}
+    params_eval = {k: arr.astype(np.float64) for k, arr in params_f32.items()}
+
+    tr_acc, tr_loss, _, tr_loc, tr_mass = evaluate_split(train_data, params_eval)
+    val_acc, val_loss, val_conf, val_loc, val_mass = evaluate_split(val_data, params_eval)
+
+    print("\n=== Final Float32 v7.0 TCN-Attention (30x32) Evaluation ===")
+    print(f"Train Accuracy:      {tr_acc * 100:.2f}% (loss={tr_loss:.4f}, attn_loc_hit={tr_loc*100:.1f}%, win_mass={tr_mass:.3f})")
+    print(f"Validation Accuracy: {val_acc * 100:.2f}% (loss={val_loss:.4f}, attn_loc_hit={val_loc*100:.1f}%, win_mass={val_mass:.3f})")
+    print("Validation Confusion Matrix (rows=true, cols=pred):")
+    for idx_c, row in enumerate(val_conf):
+        print(f"  [{idx_c}] {TEMPORAL_RISK_CLASSES[idx_c]:32s}: {row.tolist()}")
+
+    assert val_acc >= 0.99, f"v7 Validation accuracy {val_acc:.4f} did not meet >= 99% target!"
+
+    # Smoke test 1: Localized phone at seconds 18-23
+    phone_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    phone_seq[0, :, 4] = 0.05
+    phone_seq[0, :, 5] = 0.03
+    phone_seq[0, 18:24, 6] = 0.91
+    phone_seq[0, 18:24, 9] = 0.80
+    phone_seq[0, 18:24, 8] = 0.65
+    p_phone, a_phone = forward_batch(phone_seq.astype(np.float64), params_eval)
+    phone_peak = int(np.argmax(a_phone[0]))
+    print(
+        f"\n[v7] Smoke 1 (phone s=18..23): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_phone[0]))]} "
+        f"(p={p_phone[0, 2]:.4f}), argmax(attn)={phone_peak}"
+    )
+    assert 17 <= phone_peak <= 24 and int(np.argmax(p_phone[0])) == 2
+
+    # Smoke test 2: Dim-lighting CLAHE fairness hard negative
+    dim_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    dim_seq[0, :, 23] = 0.85
+    dim_seq[0, :, 4] = 0.20
+    dim_seq[0, :, 5] = 0.16
+    dim_seq[0, :, 2] = 0.12
+    dim_seq[0, :, 24] = 0.14
+    dim_seq[0, :, 25] = 0.15
+    p_dim, _ = forward_batch(dim_seq.astype(np.float64), params_eval)
+    print(f"[v7] Smoke 2 (dim-light=0.85 benign): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_dim[0]))]} (benign={p_dim[0, 0]:.4f})")
+    assert p_dim[0, 0] > 0.90, f"Expected benign > 0.90 on dim-light sequence, got {p_dim[0, 0]:.4f}"
+
+    # Smoke test 3: PoseLandmarker arm-out-of-sight + missing limb streak + downward gaze
+    pose_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    pose_seq[0, 15:23, 24] = 0.92  # hands_below_desk_ratio
+    pose_seq[0, 15:23, 25] = 0.68  # shoulder_asymmetry_or_slump
+    pose_seq[0, 15:23, 26] = 0.88  # body_part_missing_streak
+    pose_seq[0, 15:23, 2] = 0.82   # gaze_away_ratio
+    pose_seq[0, 15:23, 3] = 0.72   # head_pose_extreme_ratio
+    p_pose, a_pose = forward_batch(pose_seq.astype(np.float64), params_eval)
+    pose_peak = int(np.argmax(a_pose[0]))
+    print(
+        f"[v7] Smoke 3 (arm_out_of_sight s=15..22): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_pose[0]))]} "
+        f"(p={p_pose[0, 1]:.4f}), argmax(attn)={pose_peak}"
+    )
+    assert int(np.argmax(p_pose[0])) == 1 and 14 <= pose_peak <= 23
+
+    # Smoke test 4: Desktop Sentinel OS overlay / local LLM port (:11434/:1234)
+    os_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    os_seq[0, 12:20, 27] = 0.96    # os_overlay_or_llm_port_flag
+    os_seq[0, 12:20, 20] = 0.88    # overlay_gaze_dom_mismatch
+    os_seq[0, 12:20, 29] = 0.75    # foreground_focus_hijack_ratio
+    p_os, a_os = forward_batch(os_seq.astype(np.float64), params_eval)
+    os_peak = int(np.argmax(a_os[0]))
+    print(
+        f"[v7] Smoke 4 (os_llm_overlay s=12..19): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_os[0]))]} "
+        f"(p={p_os[0, 4]:.4f}), argmax(attn)={os_peak}"
+    )
+    assert int(np.argmax(p_os[0])) == 4 and 11 <= os_peak <= 20
+
+    # Smoke test 5: Hardware USB capture card / HDMI hot-plug
+    hw_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    hw_seq[0, 20:27, 28] = 0.95    # hardware_capture_vdd_flag
+    p_hw, a_hw = forward_batch(hw_seq.astype(np.float64), params_eval)
+    hw_peak = int(np.argmax(a_hw[0]))
+    print(
+        f"[v7] Smoke 5 (hdmi_capture s=20..26): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_hw[0]))]} "
+        f"(p={p_hw[0, 4]:.4f}), argmax(attn)={hw_peak}"
+    )
+    assert int(np.argmax(p_hw[0])) == 4 and 19 <= hw_peak <= 27
+
+    # Smoke test 6: Second-monitor cursor edge-exit bias + deterministic post-leave answer flip
+    flip_seq = np.zeros((1, TIME_STEPS, V7_INPUT_FEATURES), dtype=np.float32)
+    flip_seq[0, 10:17, 30] = 0.88  # cursor_edge_exit_bias
+    flip_seq[0, 10:17, 31] = 0.90  # post_leave_answer_flip_score
+    flip_seq[0, 10:17, 13] = 0.65  # tab_blur_norm
+    p_flip, a_flip = forward_batch(flip_seq.astype(np.float64), params_eval)
+    flip_peak = int(np.argmax(a_flip[0]))
+    print(
+        f"[v7] Smoke 6 (edge_bias+flip s=10..16): pred={TEMPORAL_RISK_CLASSES[int(np.argmax(p_flip[0]))]} "
+        f"(p={p_flip[0, 4]:.4f}), argmax(attn)={flip_peak}"
+    )
+    assert int(np.argmax(p_flip[0])) == 4 and 9 <= flip_peak <= 17
+
+    onnx_bytes = serialize_onnx_tcn_attention(
+        params_f32,
+        input_features=V7_INPUT_FEATURES,
+        graph_name="VeritasNeuroSymbolicTCNV7",
+        producer_version="7.0.0",
+        model_version=7,
+        doc_string="VeritasProctor v7.0 32-Feature Neuro-Symbolic 1D Dilated TCN (32->28->28) + Additive Temporal Attention + Temperature Calibration [1,30,32] -> [1,6] + [1,30].",
+    )
+    onnx_out.write_bytes(onnx_bytes)
+    print(f"\nSaved v7 ONNX TCN-Attention model -> {onnx_out} ({len(onnx_bytes)} bytes)")
+
+    weights_payload = {
+        "modelName": "VeritasNeuroSymbolicTCNV7",
+        "version": "7.0.0",
+        "modelArch": "neuro-symbolic-tcn-30x32",
+        "irVersion": 7,
+        "opsetVersion": 13,
+        "architecture": {
+            "timeSteps": TIME_STEPS,
+            "inputFeatures": V7_INPUT_FEATURES,
+            "convChannels": V7_CONV_CHANNELS,
+            "kernelSize": KERNEL_SIZE,
+            "dilations": [1, 2],
+            "pads": [1, 2],
+            "attentionDim": V7_ATTN_DIM,
+            "numClasses": NUM_CLASSES,
+            "temperatureCalibrated": True,
+        },
+        "inputName": "sequence",
+        "outputNames": ["probabilities", "attention_weights"],
+        "featureNames": TEMPORAL_FEATURE_NAMES_V7,
+        "riskClasses": TEMPORAL_RISK_CLASSES,
+        "metrics": {
+            "datasetSize": int(len(y)),
+            "trainSize": int(len(train_data[1])),
+            "valSize": int(len(val_data[1])),
+            "trainAccuracy": round(tr_acc, 4),
+            "validationAccuracy": round(val_acc, 4),
+            "validationLoss": round(val_loss, 4),
+            "attentionLocalizationHitRate": round(val_loc, 4),
+            "meanWindowAttentionMass": round(val_mass, 4),
+            "phoneLocalizationPeak": phone_peak,
+            "poseLocalizationPeak": pose_peak,
+            "osOverlayLocalizationPeak": os_peak,
+            "hdmiCaptureLocalizationPeak": hw_peak,
+            "postLeaveFlipLocalizationPeak": flip_peak,
+            "dimLightingBenignProb": round(float(p_dim[0, 0]), 4),
+            **cal_metrics,
+        },
+        "W_conv1": params_f32["W_conv1"].tolist(),
+        "b_conv1": params_f32["b_conv1"].tolist(),
+        "W_conv2": params_f32["W_conv2"].tolist(),
+        "b_conv2": params_f32["b_conv2"].tolist(),
+        "W_att1": params_f32["W_att1"].tolist(),
+        "b_att1": params_f32["b_att1"].tolist(),
+        "W_att2": params_f32["W_att2"].tolist(),
+        "b_att2": params_f32["b_att2"].tolist(),
+        "W_cls": params_f32["W_cls"].tolist(),
+        "b_cls": params_f32["b_cls"].tolist(),
+    }
+    weights_out.write_text(json.dumps(weights_payload, separators=(",", ":")) + "\n", encoding="utf-8")
+    print(f"Saved v7 JSON weights -> {weights_out} ({os.path.getsize(weights_out)} bytes)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="VeritasProctor Temporal TCN-Attention ONNX Trainer (v2 & v7)")
+    parser.add_argument("--v7", action="store_true", help="Train & export v7.0 32-feature TCN-Attention model (default)")
+    parser.add_argument("--v2", action="store_true", help="Train & export legacy v2.0 24-feature TCN-Attention model")
+    args = parser.parse_args()
+
+    if args.v2 and not args.v7:
+        train_and_export_v2()
+    elif args.v2 and args.v7:
+        train_and_export_v2()
+        train_and_export_v7()
+    else:
+        # Default safely builds ONLY v7 so integrity_temporal_tcn.onnx [1,30,24] stays untouched!
+        train_and_export_v7()
 
 
 if __name__ == "__main__":

@@ -10,12 +10,400 @@
  *   - Graceful retry on network failure without dropping or reordering queued answers
  *   - Reactive subscriber notifications (`subscribe`) + `online`/`offline` auto-sync
  *   - IT evaluation helper `simulateOfflineDrop(durationMs)` for exam-day resilience demos
+ *   - AES-256-GCM + PBKDF2-SHA256 (100k iterations) encrypted offline exam recovery bundle
+ *     export, SHA-256 integrity verification, decryption, and `.veritas.json` file download
  */
 
 const DEFAULT_DB_NAME = 'veritas_proctor_offline_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'sync_queue';
 const LOCAL_STORAGE_KEY = 'veritas_proctor_offline_v1_queue';
+
+export const RECOVERY_BUNDLE_FORMAT = 'veritas-recovery-v1';
+export const RECOVERY_KDF_ITERATIONS = 100000;
+const RECOVERY_SALT_BYTES = 16;
+const RECOVERY_IV_BYTES = 12;
+const RECOVERY_GCM_TAG_MIN_BYTES = 16;
+
+function getWebCrypto() {
+  const c = globalThis?.crypto;
+  if (!c || !c.subtle || typeof c.getRandomValues !== 'function') {
+    throw new Error(
+      'Web Crypto API (crypto.subtle) is unavailable in this runtime. HTTPS or Node 22+ is required.'
+    );
+  }
+  return c;
+}
+
+function utf8Encode(str) {
+  return new TextEncoder().encode(String(str));
+}
+
+function utf8Decode(bytes) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+function toUint8Array(input, label = 'bytes') {
+  if (input instanceof Uint8Array) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input);
+  }
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  throw new Error(`Invalid ${label}: expected Uint8Array or ArrayBuffer.`);
+}
+
+function bytesToBase64(bytes) {
+  const u8 = toUint8Array(bytes);
+  if (typeof btoa === 'function') {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < u8.length; i += chunkSize) {
+      const slice = u8.subarray(i, i + chunkSize);
+      binary += String.fromCharCode.apply(null, slice);
+    }
+    return btoa(binary);
+  }
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString('base64');
+  }
+  throw new Error('Base64 encoding is unavailable in this runtime.');
+}
+
+function base64ToBytes(b64, label = 'base64 field') {
+  if (typeof b64 !== 'string' || !b64.trim()) {
+    throw new Error(`Invalid or empty ${label}.`);
+  }
+  const normalized = b64.trim();
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
+    throw new Error(`Malformed base64 encoding in ${label}.`);
+  }
+  if (typeof atob === 'function') {
+    const binary = atob(normalized);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+  if (typeof Buffer !== 'undefined') {
+    const buf = Buffer.from(normalized, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  throw new Error('Base64 decoding is unavailable in this runtime.');
+}
+
+function bytesToHex(bytes) {
+  const u8 = toUint8Array(bytes);
+  let hex = '';
+  for (let i = 0; i < u8.length; i += 1) {
+    hex += u8[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function timingSafeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function normalizeRequiredCredential(value, fieldName) {
+  if (value === undefined || value === null) {
+    throw new Error(`Recovery bundle requires a non-empty ${fieldName}.`);
+  }
+  const str = String(value).trim();
+  if (!str) {
+    throw new Error(`Recovery bundle requires a non-empty ${fieldName}.`);
+  }
+  return str;
+}
+
+function sanitizeFilenamePart(value) {
+  const cleaned = String(value ?? 'session')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'session';
+}
+
+/**
+ * Derives an AES-256-GCM CryptoKey from `(sessionId, studentCode, saltBytes)` using
+ * PBKDF2-SHA256 with 100,000 iterations via standard Web Crypto API (`crypto.subtle`).
+ */
+export async function deriveRecoveryKey(sessionId, studentCode, saltBytes) {
+  const cryptoApi = getWebCrypto();
+  const safeSessionId = normalizeRequiredCredential(sessionId, 'sessionId');
+  const safeStudentCode = normalizeRequiredCredential(studentCode, 'studentCode');
+  const salt =
+    typeof saltBytes === 'string'
+      ? base64ToBytes(saltBytes, 'saltBytes')
+      : toUint8Array(saltBytes, 'saltBytes');
+
+  if (salt.byteLength < 8) {
+    throw new Error('deriveRecoveryKey requires at least 8 bytes of salt.');
+  }
+
+  const passphraseMaterial = utf8Encode(
+    `${RECOVERY_BUNDLE_FORMAT}::${safeSessionId}::${safeStudentCode}`
+  );
+  const baseKey = await cryptoApi.subtle.importKey(
+    'raw',
+    passphraseMaterial,
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+
+  return cryptoApi.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations: RECOVERY_KDF_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+/**
+ * Encrypts a complete exam recovery snapshot (answers, question timings, behavioral telemetry,
+ * and pending offline events) with AES-256-GCM + PBKDF2-SHA256 + SHA-256 integrity digest.
+ * Solves Wi-Fi drops at exam submission so zero student work is ever lost.
+ */
+export async function createEncryptedRecoveryBundle({
+  sessionId,
+  examId = null,
+  studentCode,
+  answers = {},
+  questionTimings = {},
+  behavioralSnapshot = null,
+  pendingEvents = [],
+} = {}) {
+  const cryptoApi = getWebCrypto();
+  const safeSessionId = normalizeRequiredCredential(sessionId, 'sessionId');
+  const safeStudentCode = normalizeRequiredCredential(studentCode, 'studentCode');
+  const safeExamId = examId !== undefined && examId !== null ? String(examId) : null;
+  const createdAt = new Date().toISOString();
+
+  const plaintextPayload = {
+    format: RECOVERY_BUNDLE_FORMAT,
+    sessionId: safeSessionId,
+    examId: safeExamId,
+    studentCode: safeStudentCode,
+    createdAt,
+    answers: answers ?? {},
+    questionTimings: questionTimings ?? {},
+    behavioralSnapshot: behavioralSnapshot ?? null,
+    pendingEvents: Array.isArray(pendingEvents) ? pendingEvents : [],
+  };
+
+  const plaintextBytes = utf8Encode(JSON.stringify(plaintextPayload));
+  const digestBuf = await cryptoApi.subtle.digest('SHA-256', plaintextBytes);
+  const payloadSha256 = bytesToHex(new Uint8Array(digestBuf));
+
+  const saltBytes = new Uint8Array(RECOVERY_SALT_BYTES);
+  const ivBytes = new Uint8Array(RECOVERY_IV_BYTES);
+  cryptoApi.getRandomValues(saltBytes);
+  cryptoApi.getRandomValues(ivBytes);
+
+  const key = await deriveRecoveryKey(safeSessionId, safeStudentCode, saltBytes);
+  const cipherBuf = await cryptoApi.subtle.encrypt(
+    { name: 'AES-GCM', iv: ivBytes },
+    key,
+    plaintextBytes
+  );
+
+  return {
+    format: RECOVERY_BUNDLE_FORMAT,
+    alg: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA256',
+    sessionId: safeSessionId,
+    examId: safeExamId,
+    studentCode: safeStudentCode,
+    createdAt,
+    saltBase64: bytesToBase64(saltBytes),
+    ivBase64: bytesToBase64(ivBytes),
+    ciphertextBase64: bytesToBase64(new Uint8Array(cipherBuf)),
+    payloadSha256,
+  };
+}
+
+/**
+ * Verifies metadata, decrypts AES-256-GCM ciphertext using `(sessionId, studentCode)`,
+ * validates the SHA-256 plaintext integrity digest, and returns the exact recovered payload.
+ * Throws cleanly on wrong credentials, malformed envelopes, or any ciphertext/metadata tampering.
+ */
+export async function decryptRecoveryBundle(bundleInput, { sessionId, studentCode } = {}) {
+  const cryptoApi = getWebCrypto();
+  const safeSessionId = normalizeRequiredCredential(sessionId, 'sessionId');
+  const safeStudentCode = normalizeRequiredCredential(studentCode, 'studentCode');
+
+  let bundle = bundleInput;
+  if (typeof bundle === 'string') {
+    try {
+      bundle = JSON.parse(bundle);
+    } catch {
+      throw new Error('Invalid recovery bundle JSON.');
+    }
+  }
+  if (!bundle || typeof bundle !== 'object') {
+    throw new Error('Recovery bundle must be a valid JSON object.');
+  }
+  if (bundle.format !== RECOVERY_BUNDLE_FORMAT) {
+    throw new Error(`Unsupported recovery bundle format: ${String(bundle.format || 'missing')}.`);
+  }
+  if (bundle.alg !== 'AES-256-GCM') {
+    throw new Error(`Unsupported recovery bundle cipher: ${String(bundle.alg || 'missing')}.`);
+  }
+  if (bundle.kdf !== 'PBKDF2-SHA256') {
+    throw new Error(`Unsupported recovery bundle KDF: ${String(bundle.kdf || 'missing')}.`);
+  }
+  if (typeof bundle.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(bundle.payloadSha256)) {
+    throw new Error('Recovery bundle is missing a valid SHA-256 integrity digest.');
+  }
+  if (bundle.sessionId && String(bundle.sessionId).trim() !== safeSessionId) {
+    throw new Error('Recovery bundle sessionId does not match the provided sessionId.');
+  }
+  if (bundle.studentCode && String(bundle.studentCode).trim() !== safeStudentCode) {
+    throw new Error('Recovery bundle studentCode does not match the provided studentCode.');
+  }
+
+  const saltBytes = base64ToBytes(bundle.saltBase64, 'saltBase64');
+  const ivBytes = base64ToBytes(bundle.ivBase64, 'ivBase64');
+  const ciphertextBytes = base64ToBytes(bundle.ciphertextBase64, 'ciphertextBase64');
+
+  if (ivBytes.byteLength !== RECOVERY_IV_BYTES) {
+    throw new Error(
+      `Invalid recovery bundle IV length: expected ${RECOVERY_IV_BYTES} bytes, got ${ivBytes.byteLength}.`
+    );
+  }
+  if (ciphertextBytes.byteLength < RECOVERY_GCM_TAG_MIN_BYTES) {
+    throw new Error('Invalid recovery bundle ciphertext: truncated authentication tag.');
+  }
+
+  const key = await deriveRecoveryKey(safeSessionId, safeStudentCode, saltBytes);
+  let plaintextBuf;
+  try {
+    plaintextBuf = await cryptoApi.subtle.decrypt(
+      { name: 'AES-GCM', iv: ivBytes },
+      key,
+      ciphertextBytes
+    );
+  } catch {
+    throw new Error(
+      'Failed to decrypt recovery bundle: wrong session/student credentials or tampered ciphertext.'
+    );
+  }
+
+  const plaintextBytes = new Uint8Array(plaintextBuf);
+  const digestBuf = await cryptoApi.subtle.digest('SHA-256', plaintextBytes);
+  const computedSha256 = bytesToHex(new Uint8Array(digestBuf));
+
+  if (!timingSafeEqualString(computedSha256, bundle.payloadSha256.toLowerCase())) {
+    throw new Error('Recovery bundle SHA-256 integrity check failed.');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(utf8Decode(plaintextBytes));
+  } catch {
+    throw new Error('Decrypted recovery bundle payload is not valid UTF-8 JSON.');
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    parsed.sessionId !== safeSessionId ||
+    parsed.studentCode !== safeStudentCode
+  ) {
+    throw new Error('Decrypted recovery payload identity mismatch.');
+  }
+  if (bundle.examId !== undefined && bundle.examId !== parsed.examId) {
+    throw new Error('Recovery bundle metadata integrity mismatch (examId).');
+  }
+  if (bundle.createdAt && parsed.createdAt && bundle.createdAt !== parsed.createdAt) {
+    throw new Error('Recovery bundle metadata integrity mismatch (createdAt).');
+  }
+
+  return {
+    sessionId: parsed.sessionId,
+    examId: parsed.examId ?? null,
+    studentCode: parsed.studentCode,
+    createdAt: parsed.createdAt,
+    answers: parsed.answers ?? {},
+    questionTimings: parsed.questionTimings ?? {},
+    behavioralSnapshot: parsed.behavioralSnapshot ?? null,
+    pendingEvents: Array.isArray(parsed.pendingEvents) ? parsed.pendingEvents : [],
+    payloadSha256: computedSha256,
+    verified: true,
+  };
+}
+
+/**
+ * Triggers a browser file download named `veritas-recovery-<sessionId>.veritas.json`.
+ * Safe to call in headless/Node environments (returns file metadata + serialized JSON).
+ */
+export function downloadRecoveryBundleFile(bundle) {
+  if (!bundle || typeof bundle !== 'object') {
+    throw new Error('downloadRecoveryBundleFile requires a recovery bundle object.');
+  }
+  const safeSession = sanitizeFilenamePart(bundle.sessionId);
+  const filename = `veritas-recovery-${safeSession}.veritas.json`;
+  const serialized = JSON.stringify(bundle, null, 2);
+
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function' &&
+    typeof Blob !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
+    const blob = new Blob([serialized], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = 'noopener';
+    if (link.style) {
+      link.style.display = 'none';
+    }
+    const parent = document.body || document.documentElement;
+    if (parent && typeof parent.appendChild === 'function') {
+      parent.appendChild(link);
+    }
+    try {
+      link.click();
+    } finally {
+      if (link.parentNode && typeof link.parentNode.removeChild === 'function') {
+        link.parentNode.removeChild(link);
+      }
+      if (typeof URL.revokeObjectURL === 'function') {
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore revoke cleanup failure
+          }
+        }, 1000);
+      }
+    }
+    return { downloaded: true, filename, sizeBytes: serialized.length };
+  }
+
+  return { downloaded: false, filename, sizeBytes: serialized.length, content: serialized };
+}
 
 function hasIndexedDB() {
   try {
@@ -666,6 +1054,62 @@ export class OfflineSyncQueue {
       restoreAt: new Date(this._simulatedOfflineUntil).toISOString(),
       restoreNow,
     };
+  }
+
+  /* ==========================================================================
+   * AES-256-GCM ENCRYPTED OFFLINE EXAM RECOVERY BUNDLE API
+   * ========================================================================== */
+
+  async deriveRecoveryKey(sessionId, studentCode, saltBytes) {
+    return deriveRecoveryKey(sessionId, studentCode, saltBytes);
+  }
+
+  /**
+   * Builds an AES-256-GCM encrypted recovery bundle for offline exam submission fallback.
+   * When `pendingEvents` is omitted, automatically attaches any unsynced telemetry events
+   * currently persisted in this `OfflineSyncQueue` for `sessionId`.
+   */
+  async createEncryptedRecoveryBundle(params = {}) {
+    const {
+      sessionId,
+      examId = null,
+      studentCode,
+      answers = {},
+      questionTimings = {},
+      behavioralSnapshot = null,
+      pendingEvents,
+    } = params || {};
+
+    let resolvedPendingEvents = pendingEvents;
+    if (resolvedPendingEvents === undefined && sessionId) {
+      const queued = await this.getPendingItems();
+      const targetId = String(sessionId).trim();
+      resolvedPendingEvents = queued
+        .filter((item) => item.kind === 'event' && String(item.sessionId).trim() === targetId)
+        .map((item) => ({
+          id: item.id,
+          enqueuedAt: item.enqueuedAt,
+          payload: item.payload,
+        }));
+    }
+
+    return createEncryptedRecoveryBundle({
+      sessionId,
+      examId,
+      studentCode,
+      answers,
+      questionTimings,
+      behavioralSnapshot,
+      pendingEvents: resolvedPendingEvents ?? [],
+    });
+  }
+
+  async decryptRecoveryBundle(bundle, credentials) {
+    return decryptRecoveryBundle(bundle, credentials);
+  }
+
+  downloadRecoveryBundleFile(bundle) {
+    return downloadRecoveryBundleFile(bundle);
   }
 
   async clear() {

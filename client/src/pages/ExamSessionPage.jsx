@@ -23,6 +23,11 @@ import {
   FileText,
   Hand,
   X,
+  Highlighter,
+  Eraser,
+  TrendingUp,
+  Target,
+  Lightbulb,
 } from 'lucide-react';
 import {
   ACCOMMODATION_PRESETS,
@@ -42,7 +47,7 @@ import { ExamVideoRecorder, RECORDING_MODES } from '../engines/videoRecorder.js'
 import { AudioMonitorEngine } from '../engines/audioEngine.js';
 import { BrowserIntegrityGuard, evaluateAnswerLatency } from '../engines/browserGuard.js';
 import { DeterministicTelemetryCollector } from '../engines/telemetryCollector.js';
-import { offlineSyncQueue } from '../engines/offlineQueue.js';
+import { offlineSyncQueue, downloadRecoveryBundleFile } from '../engines/offlineQueue.js';
 import OnboardingWizard from '../components/OnboardingWizard.jsx';
 import LiveTelemetryHud from '../components/LiveTelemetryHud.jsx';
 import FinancialCalculator from '../components/FinancialCalculator.jsx';
@@ -52,6 +57,86 @@ import SpreadsheetQuestion from '../components/SpreadsheetQuestion.jsx';
 import EssayQuestion from '../components/EssayQuestion.jsx';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const ZERO_WIDTH_REGEX = /[\u200B-\u200F\u2060\uFEFF]/g;
+
+function escapeRegexChar(ch) {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Renders highlighted phrase occurrences in soft warm gold (`<mark className="stem-highlight">`)
+ * while slicing ONLY from the original `rawStem` so embedded zero-width steganographic
+ * watermarks remain 100% unmutated and intact character-for-character.
+ */
+function renderHighlightedStem(rawStem, phrases) {
+  if (!rawStem || typeof rawStem !== 'string' || !Array.isArray(phrases) || phrases.length === 0) {
+    return rawStem;
+  }
+
+  const intervals = [];
+  for (const rawPhrase of phrases) {
+    if (!rawPhrase || typeof rawPhrase !== 'string') continue;
+    let foundDirect = false;
+    let searchFrom = 0;
+    while (searchFrom < rawStem.length) {
+      const idx = rawStem.indexOf(rawPhrase, searchFrom);
+      if (idx === -1) break;
+      foundDirect = true;
+      intervals.push([idx, idx + rawPhrase.length]);
+      searchFrom = idx + Math.max(1, rawPhrase.length);
+    }
+
+    if (!foundDirect) {
+      const visibleChars = Array.from(rawPhrase.replace(ZERO_WIDTH_REGEX, ''));
+      if (visibleChars.length >= 2 && visibleChars.length <= 240) {
+        const pattern = visibleChars
+          .map((ch) => escapeRegexChar(ch))
+          .join('[\\u200B-\\u200F\\u2060\\uFEFF]*');
+        try {
+          const rx = new RegExp(pattern, 'g');
+          let match;
+          while ((match = rx.exec(rawStem)) !== null) {
+            if (match[0].length === 0) break;
+            intervals.push([match.index, match.index + match[0].length]);
+          }
+        } catch {
+          // ignore malformed regex fallback
+        }
+      }
+    }
+  }
+
+  if (intervals.length === 0) return rawStem;
+
+  intervals.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const [start, end] of intervals) {
+    if (merged.length === 0 || start > merged[merged.length - 1][1]) {
+      merged.push([start, end]);
+    } else if (end > merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = end;
+    }
+  }
+
+  const nodes = [];
+  let cursor = 0;
+  for (let i = 0; i < merged.length; i += 1) {
+    const [start, end] = merged[i];
+    if (start > cursor) {
+      nodes.push(rawStem.slice(cursor, start));
+    }
+    nodes.push(
+      <mark key={`hl-${i}-${start}`} className="stem-highlight">
+        {rawStem.slice(start, end)}
+      </mark>
+    );
+    cursor = end;
+  }
+  if (cursor < rawStem.length) {
+    nodes.push(rawStem.slice(cursor));
+  }
+  return nodes;
+}
 
 function countTextWords(text) {
   const trimmed = String(text || '').trim();
@@ -396,7 +481,19 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     peakSecondOffset: 29,
     peakSecondsAgo: 0,
     cheatBenchState: 'benign',
-    modelArch: 'tcn-attention-30x24',
+    modelArch: 'neuro-symbolic-tcn-30x32',
+    symbolicRules: [],
+    gdprArt22Trace: {
+      emotionInferenceUsed: false,
+      euAiActArt5Compliant: true,
+      humanReviewRequired: false,
+      triggeredSymbolicRules: [],
+    },
+    neuroSymbolicFusion: {
+      alpha: 0,
+      neuralWeight: 1,
+      neuralEntropy: 0,
+    },
     latencyMs: 1.2,
   });
   const [visionStats, setVisionStats] = useState(null);
@@ -473,7 +570,18 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     bufferedSeconds: 0,
   });
 
+  // v7.0 ExamSoft-Style Vignette Highlighter, AES-256-GCM Encrypted Recovery Backup & Competency Strengths Report
+  const [stemHighlights, setStemHighlights] = useState({});
+  const [highlightNotice, setHighlightNotice] = useState('');
+  const [backupSaving, setBackupSaving] = useState(false);
+  const [backupConfirmMsg, setBackupConfirmMsg] = useState('');
+  const [strengthsReport, setStrengthsReport] = useState(null);
+  const [strengthsLoading, setStrengthsLoading] = useState(false);
+
   // Refs for persistent engines
+  const stemContainerRef = useRef(null);
+  const backupTimerRef = useRef(null);
+  const highlightNoticeTimerRef = useRef(null);
   const videoRef = useRef(null);
   const breakVideoRef = useRef(null);
   const overlayCanvasRef = useRef(null);
@@ -842,24 +950,30 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     };
   }, [sessionId]);
 
-  // 2. Initialize ONNX Engine, Vision Engine, Shared Audio Engine & Offline Sync Queue early
+  // 2. Initialize ONNX Engine (v7.0 Neuro-Symbolic 30x32), Vision Engine, Shared Audio Engine & Offline Sync Queue early
   useEffect(() => {
     let mounted = true;
-    const onnx = new OnnxDecisionEngine();
+    const onnx = new OnnxDecisionEngine({ preferV7: true });
     onnxEngineRef.current = onnx;
 
     onnx
-      .init()
+      .init({ preferV7: true })
       .then((status) => {
         if (!mounted) return;
         setOnnxStatus({
           ready: Boolean(status?.ready ?? true),
           backend: status?.inferenceEngine || status?.backend || 'onnx-wasm',
-          modelArch: status?.modelArch || 'tcn-attention-30x24',
+          modelArch: status?.modelArch || 'neuro-symbolic-tcn-30x32',
         });
       })
       .catch(() => {
-        if (mounted) setOnnxStatus({ ready: true, backend: 'js-fallback', modelArch: 'tcn-attention-30x24' });
+        if (mounted) {
+          setOnnxStatus({
+            ready: true,
+            backend: 'js-fallback',
+            modelArch: 'neuro-symbolic-tcn-30x32',
+          });
+        }
       });
 
     const vision = new VisionProctoringEngine();
@@ -909,7 +1023,10 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         riskLevel: decision.riskLevel || 'LOW',
         dominantRisk: decision.dominantRisk || 'benign',
         probabilities: decision.probabilities || {},
-        modelArch: decision.modelArch || 'tcn-attention-30x24',
+        modelArch: decision.modelArch || 'neuro-symbolic-tcn-30x32',
+        symbolicRules: decision.symbolicRules || [],
+        gdprArt22Trace: decision.gdprArt22Trace || null,
+        neuroSymbolicFusion: decision.neuroSymbolicFusion || null,
         liveness: v?.liveness || null,
         biometric: v?.biometric || null,
         lighting: v?.lighting || null,
@@ -1721,6 +1838,10 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
             handObjectInteraction: vRes?.handObjectInteraction ?? 0,
             overlayGazeDomMismatch: behavioral?.overlayGazeDomMismatch ?? 0,
           });
+          // v7.0 Explicitly feed PoseLandmarker upper-body telemetry into 32-feature Neuro-Symbolic TCN
+          if (vRes?.pose) {
+            agg.pushPose?.(vRes.pose);
+          }
           // v4.0 Feed live gaze & head-pose frame into 24-Zone DeterministicTelemetryCollector
           telemetryCollectorRef.current?.recordGazeFrame?.({
             gaze: vRes.gaze,
@@ -1791,9 +1912,21 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
           }
         }
 
-        // Push fresh v4.0 deterministic telemetry metrics to HUD
-        if (!cancelled) {
-          refreshDeterministicHud();
+        // Push fresh v4.0 deterministic telemetry metrics to HUD & feed v7.0 Neuro-Symbolic TCN (30x32)
+        const collectorSnapshot = !cancelled
+          ? refreshDeterministicHud()
+          : telemetryCollectorRef.current?.getSnapshot?.() || null;
+        if (collectorSnapshot) {
+          agg.pushBehavioral?.(collectorSnapshot);
+          const envAtt = collectorSnapshot.environmentAttestation;
+          if (
+            envAtt &&
+            (envAtt.desktopAgentConnected ||
+              (envAtt.suspiciousProcesses && envAtt.suspiciousProcesses.length > 0) ||
+              (envAtt.suspiciousPorts && envAtt.suspiciousPorts.length > 0))
+          ) {
+            agg.pushOsSentinel?.(envAtt);
+          }
         }
 
         if (cancelled) return;
@@ -1801,7 +1934,7 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         const decision = await runOnnxEvaluation();
         if (cancelled) return;
 
-        // Stream live 30-second TCN Attention Localization & CheatBench state to Proctor Dashboard
+        // Stream live 30-second TCN Attention Localization, Neuro-Symbolic Rules & CheatBench state to Proctor Dashboard
         if (decision) {
           emitTcnAttentionUpdate(decision, vRes, aRes);
         }
@@ -1836,16 +1969,22 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
             `${String(decision.dominantRisk || 'ONNX ALERT').replace(/_/g, ' ').toUpperCase()} (TRUST ${decision.trustScore})`,
             vRes
           );
+          const archLabel =
+            decision.modelArch === 'neuro-symbolic-tcn-30x32' ? 'Neuro-Sym 30×32' : 'TCN-30×24';
           await recordAndEmitEvent({
             source: 'onnx_decision',
             eventType: decision.dominantRisk || 'onnx_risk_threshold',
             severity: decision.trustScore < 40 ? 'critical' : 'high',
             confidence: Number((1 - (decision.probabilities?.benign ?? 0.5)).toFixed(2)),
-            description: `Edge-ONNX TCN-30×24 model flagged ${RISK_CLASS_LABELS[decision.dominantRisk] || decision.dominantRisk} (Trust Score: ${decision.trustScore}/100 · CheatBench: ${String(decision.cheatBenchState || 'attempt').toUpperCase()}).`,
+            description: `Edge-ONNX ${archLabel} model flagged ${RISK_CLASS_LABELS[decision.dominantRisk] || decision.dominantRisk} (Trust Score: ${decision.trustScore}/100 · CheatBench: ${String(decision.cheatBenchState || 'attempt').toUpperCase()}).`,
             metadata: {
               topFactors: decision.topContributingFactors || decision.topFactors,
               peakSecondOffset: decision.peakSecondOffset,
               cheatBenchState: decision.cheatBenchState,
+              modelArch: decision.modelArch,
+              symbolicRules: decision.symbolicRules || [],
+              gdprArt22Trace: decision.gdprArt22Trace || null,
+              neuroSymbolicFusion: decision.neuroSymbolicFusion || null,
             },
             snapshotData: snap,
             decision,
@@ -2433,6 +2572,144 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     });
   };
 
+  // v7.0 ExamSoft-Loved Question Vignette Highlighter (Preserves Watermarked String Verbatim)
+  const handleHighlightSelection = () => {
+    if (!currentQuestion?.id || typeof window === 'undefined') return;
+    const rawStem = currentQuestion.stem || currentQuestion.prompt || currentQuestion.text || '';
+    const sel = window.getSelection?.();
+    const rawSelected = sel ? sel.toString() : '';
+    const trimmedPhrase = rawSelected.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+    const visibleLength = trimmedPhrase.replace(ZERO_WIDTH_REGEX, '').length;
+
+    const showHint = (msg) => {
+      setHighlightNotice(msg);
+      if (highlightNoticeTimerRef.current) clearTimeout(highlightNoticeTimerRef.current);
+      highlightNoticeTimerRef.current = setTimeout(() => setHighlightNotice(''), 3200);
+    };
+
+    if (visibleLength < 2) {
+      showHint('Select a phrase inside the question vignette first, then click Highlight Selection.');
+      return;
+    }
+
+    // Confirm selection intersects the stem container when anchor/focus nodes exist
+    if (
+      sel &&
+      stemContainerRef.current &&
+      sel.anchorNode &&
+      !stemContainerRef.current.contains(sel.anchorNode) &&
+      (!sel.focusNode || !stemContainerRef.current.contains(sel.focusNode))
+    ) {
+      showHint('Highlight applies only to text selected inside the case vignette.');
+      return;
+    }
+
+    const visibleStem = rawStem.replace(ZERO_WIDTH_REGEX, '');
+    const visiblePhrase = trimmedPhrase.replace(ZERO_WIDTH_REGEX, '');
+    if (!rawStem.includes(trimmedPhrase) && !visibleStem.includes(visiblePhrase)) {
+      showHint('Select a contiguous phrase inside the case vignette to highlight.');
+      return;
+    }
+
+    setStemHighlights((prev) => {
+      const existing = Array.isArray(prev[currentQuestion.id]) ? prev[currentQuestion.id] : [];
+      if (existing.includes(trimmedPhrase)) return prev;
+      return {
+        ...prev,
+        [currentQuestion.id]: [...existing, trimmedPhrase],
+      };
+    });
+    setHighlightNotice('');
+    try {
+      sel?.removeAllRanges?.();
+    } catch {
+      // ignore selection clear errors
+    }
+  };
+
+  const handleClearHighlights = () => {
+    if (!currentQuestion?.id) return;
+    setStemHighlights((prev) => {
+      if (!prev[currentQuestion.id]?.length) return prev;
+      const next = { ...prev };
+      delete next[currentQuestion.id];
+      return next;
+    });
+    setHighlightNotice('');
+  };
+
+  // v7.0 AES-256-GCM Encrypted Offline Exam Recovery Export (.veritas.json)
+  const handleSaveEncryptedBackup = async () => {
+    if (!session?.id || backupSaving) return;
+    setBackupSaving(true);
+    setBackupConfirmMsg('');
+    try {
+      const snap = telemetryCollectorRef.current?.getSnapshot?.() || null;
+      const timings = { ...(session.questionTimings || {}) };
+      if (snap?.questions && typeof snap.questions === 'object') {
+        for (const [qId, qData] of Object.entries(snap.questions)) {
+          const dwell = Number(qData?.totalDwellMs || 0);
+          if (Number.isFinite(dwell) && dwell > 0) {
+            timings[qId] = Math.round(dwell);
+          }
+        }
+      }
+
+      const bundle = await offlineSyncQueue.createEncryptedRecoveryBundle({
+        sessionId: session.id,
+        examId: exam?.id || session.examId || null,
+        studentCode: studentUser?.studentIdCode || studentUser?.id || 'STUDENT',
+        answers: answersRef.current,
+        questionTimings: timings,
+        behavioralSnapshot: snap,
+      });
+
+      downloadRecoveryBundleFile(bundle);
+      setBackupConfirmMsg('AES-256-GCM Encrypted Recovery File Saved');
+      if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
+      backupTimerRef.current = setTimeout(() => setBackupConfirmMsg(''), 7000);
+    } catch (err) {
+      setError(err?.message || 'Unable to generate encrypted recovery backup.');
+    } finally {
+      setBackupSaving(false);
+    }
+  };
+
+  // v7.0 Load ExamSoft-Style MBA Competency Strengths & Opportunities Report after submission
+  useEffect(() => {
+    const isFinished = Boolean(
+      session?.id &&
+        (session.status === 'submitted' || session.status === 'terminated' || submissionResult)
+    );
+    if (!isFinished) {
+      setStrengthsReport(null);
+      return;
+    }
+    let active = true;
+    setStrengthsLoading(true);
+    api
+      .get(`/api/sessions/${encodeURIComponent(session.id)}/strengths-report?role=student`)
+      .then((report) => {
+        if (active) setStrengthsReport(report);
+      })
+      .catch(() => {
+        if (active) setStrengthsReport(null);
+      })
+      .finally(() => {
+        if (active) setStrengthsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [session?.id, session?.status, submissionResult]);
+
+  useEffect(() => {
+    return () => {
+      if (backupTimerRef.current) clearTimeout(backupTimerRef.current);
+      if (highlightNoticeTimerRef.current) clearTimeout(highlightNoticeTimerRef.current);
+    };
+  }, []);
+
   // ExamSoft-Parity Offline Failover Demo Trigger
   const handleSimulateOfflineDrop = async (durationMs = 6000) => {
     offlineSyncQueue.simulateOfflineDrop(durationMs);
@@ -2541,13 +2818,22 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
           'Red-Team Eval (v4.0): Companion cryptographic attestation detected prohibited AI extension (ChatGPT Sidebar) and stealth OS overlay process (Cluely) across 2 active displays.',
       },
       arm_out_of_sight: {
-        scenario: 'gaze_notes',
+        scenario: 'arm_out_of_sight',
         source: 'primary_cam',
         eventType: 'body_part_out_of_sight',
         severity: 'high',
         confidence: 0.93,
         description:
           'Left arm and hand are no longer visible — please keep both arms and wrists inside the camera view.',
+      },
+      os_llm_overlay: {
+        scenario: 'os_llm_overlay',
+        source: 'browser',
+        eventType: 'os_llm_overlay_detected',
+        severity: 'critical',
+        confidence: 0.96,
+        description:
+          'Red-Team Eval (v7.0): Technique-based WDA_EXCLUDEFROMCAPTURE scanner caught a renamed stealth AI overlay + active loopback HTTP probe confirmed local Ollama LLM on :11434 (Rule R1_OS_OVERLAY_OR_LLM_PORT).',
       },
     };
 
@@ -2634,13 +2920,30 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         extensionConnected: true,
         extensionVersion: '4.0.0',
         desktopAgentConnected: true,
-        desktopAgentVersion: '6.0.0',
+        desktopAgentVersion: '7.0.0',
         openTabCount: 3,
         openWindowCount: 2,
         displayCount: 2,
         bannedExtensions: ['ChatGPT Sidebar'],
         suspiciousProcesses: ['Cluely'],
         attestationSignature: `sim-redteam-${Date.now()}`,
+      });
+      const snap = refreshDeterministicHud();
+      await syncTelemetrySummary(snap);
+    }
+
+    if (triggerType === 'os_llm_overlay' && collector) {
+      collector.injectSimulatedAgentTelemetry({
+        extensionConnected: true,
+        extensionVersion: '4.0.0',
+        desktopAgentConnected: true,
+        desktopAgentVersion: '7.0.0',
+        openTabCount: 1,
+        openWindowCount: 2,
+        displayCount: 1,
+        bannedExtensions: [],
+        suspiciousProcesses: ['RuntimeBroker (WDA_EXCLUDEFROMCAPTURE Overlay)', 'Ollama (:11434)'],
+        attestationSignature: `sim-v7-os-llm-${Date.now()}`,
       });
       const snap = refreshDeterministicHud();
       await syncTelemetrySummary(snap);
@@ -2762,6 +3065,10 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
           : {}),
         cheatBenchState: decision?.cheatBenchState,
         peakSecondOffset: decision?.peakSecondOffset,
+        modelArch: decision?.modelArch,
+        symbolicRules: decision?.symbolicRules || [],
+        gdprArt22Trace: decision?.gdprArt22Trace || null,
+        neuroSymbolicFusion: decision?.neuroSymbolicFusion || null,
       },
       snapshotData: snap,
       decision,
@@ -3166,6 +3473,224 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
               )}
             </div>
           )}
+
+          {/* v7.0 ExamSoft-Style MBA Competency Strengths & Growth Opportunities Report */}
+          <section
+            className="strengths-report-card stack-md"
+            aria-label="MBA Competency Strengths and Growth Opportunities"
+          >
+            <div className="row-between">
+              <div>
+                <div className="page-eyebrow">
+                  ExamSoft-Style Competency Analytics · Answer Keys Redacted
+                </div>
+                <h3 style={{ fontSize: '1.15rem' }}>
+                  MBA Competency Strengths &amp; Growth Opportunities
+                </h3>
+                <p className="text-xs text-muted" style={{ marginTop: '2px' }}>
+                  Per-topic performance benchmarked against the Southern College MBA cohort mean (Strength ≥80% · Proficient 65–79% · Opportunity &lt;65%).
+                </p>
+              </div>
+              {strengthsReport && (
+                <div className="row-wrap" style={{ gap: '6px' }}>
+                  {strengthsReport.cohortOverallMeanPercent != null && (
+                    <span className="badge badge--navy mono">
+                      Cohort Mean: {strengthsReport.cohortOverallMeanPercent}%
+                    </span>
+                  )}
+                  {strengthsReport.overallDeltaVsCohort != null && (
+                    <span
+                      className={`badge mono ${
+                        strengthsReport.overallDeltaVsCohort >= 0 ? 'badge--clear' : 'badge--elevated'
+                      }`}
+                    >
+                      <TrendingUp size={12} />{' '}
+                      {strengthsReport.overallDeltaVsCohort >= 0 ? '+' : ''}
+                      {strengthsReport.overallDeltaVsCohort} pts vs. Cohort
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {strengthsLoading ? (
+              <div className="text-xs text-muted">
+                Computing per-competency MBA mastery against Southern College cohort benchmarks...
+              </div>
+            ) : !strengthsReport ? (
+              <div className="text-xs text-muted">
+                Competency strengths &amp; growth opportunities breakdown is unavailable for this session.
+              </div>
+            ) : (
+              <>
+                <div className="strengths-summary-strip">
+                  <div className="strengths-summary-pill strengths-summary-pill--strength">
+                    <span className="telemetry-stat-label">Strengths (≥80%)</span>
+                    <strong className="mono">{strengthsReport.strengths?.length ?? 0}</strong>
+                  </div>
+                  <div className="strengths-summary-pill strengths-summary-pill--proficient">
+                    <span className="telemetry-stat-label">Proficient (65–79%)</span>
+                    <strong className="mono">{strengthsReport.proficient?.length ?? 0}</strong>
+                  </div>
+                  <div className="strengths-summary-pill strengths-summary-pill--opportunity">
+                    <span className="telemetry-stat-label">Opportunities (&lt;65%)</span>
+                    <strong className="mono">{strengthsReport.opportunities?.length ?? 0}</strong>
+                  </div>
+                </div>
+
+                {Array.isArray(strengthsReport.competencyBreakdown) &&
+                  strengthsReport.competencyBreakdown.length > 0 && (
+                    <div className="competency-list">
+                      {strengthsReport.competencyBreakdown.map((comp) => {
+                        const cls = comp.classification || 'pending_review';
+                        const badgeClass =
+                          cls === 'strength'
+                            ? 'badge badge--clear'
+                            : cls === 'proficient'
+                            ? 'badge badge--gold'
+                            : cls === 'opportunity'
+                            ? 'badge badge--high'
+                            : 'badge';
+                        const badgeLabel =
+                          cls === 'strength'
+                            ? 'Strength'
+                            : cls === 'proficient'
+                            ? 'Proficient'
+                            : cls === 'opportunity'
+                            ? 'Opportunity'
+                            : 'Pending Rubric';
+                        const barColor =
+                          cls === 'strength'
+                            ? 'var(--status-clear)'
+                            : cls === 'proficient'
+                            ? 'var(--accent-gold)'
+                            : cls === 'opportunity'
+                            ? 'var(--status-high)'
+                            : 'var(--ink-subtle)';
+                        const studentPct = comp.studentScorePercent;
+                        const cohortPct = comp.cohortMeanPercent;
+                        return (
+                          <div key={comp.topic} className="competency-row">
+                            <div className="row-between" style={{ gap: '8px' }}>
+                              <div className="row-wrap" style={{ gap: '6px' }}>
+                                <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                                  {comp.topic}
+                                </strong>
+                                {comp.domain && (
+                                  <span className="v3-pill mono">{comp.domain}</span>
+                                )}
+                              </div>
+                              <div className="row-wrap" style={{ gap: '6px' }}>
+                                <span className={`${badgeClass} mono`}>{badgeLabel}</span>
+                              </div>
+                            </div>
+
+                            <div className="competency-bar-wrap">
+                              <div className="competency-bar-track">
+                                {studentPct != null && (
+                                  <div
+                                    className="competency-bar-fill"
+                                    style={{
+                                      width: `${Math.max(2, Math.min(100, studentPct))}%`,
+                                      background: barColor,
+                                    }}
+                                  />
+                                )}
+                                {cohortPct != null && (
+                                  <span
+                                    className="competency-cohort-marker"
+                                    style={{ left: `${Math.max(1, Math.min(99, cohortPct))}%` }}
+                                    title={`Southern College Cohort Mean: ${cohortPct}%`}
+                                  />
+                                )}
+                              </div>
+                              <div className="row-between text-xs mono text-muted">
+                                <span>
+                                  Your Score:{' '}
+                                  <strong style={{ color: 'var(--ink-primary)' }}>
+                                    {studentPct != null ? `${studentPct}%` : 'Pending Rubric'}
+                                  </strong>
+                                  {' · '}
+                                  {comp.questionCount} item{comp.questionCount === 1 ? '' : 's'}
+                                </span>
+                                <span>
+                                  Cohort Mean:{' '}
+                                  <strong>{cohortPct != null ? `${cohortPct}%` : '—'}</strong>
+                                  {comp.deltaVsCohort != null && (
+                                    <span
+                                      style={{
+                                        marginLeft: '6px',
+                                        fontWeight: 600,
+                                        color:
+                                          comp.deltaVsCohort >= 0
+                                            ? 'var(--status-clear)'
+                                            : 'var(--status-high)',
+                                      }}
+                                    >
+                                      ({comp.deltaVsCohort >= 0 ? '+' : ''}
+                                      {comp.deltaVsCohort} pts)
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {Array.isArray(strengthsReport.studyRecommendations) &&
+                  strengthsReport.studyRecommendations.length > 0 && (
+                    <div className="stack-sm">
+                      <div className="row" style={{ gap: '6px' }}>
+                        <Lightbulb size={15} color="var(--accent-gold)" />
+                        <strong className="text-xs" style={{ color: 'var(--ink-primary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                          Tailored MBA Study Recommendations
+                        </strong>
+                      </div>
+                      <div className="study-rec-list">
+                        {strengthsReport.studyRecommendations.map((rec, rIdx) => (
+                          <div
+                            key={`${rec.topic}-${rIdx}`}
+                            className={`study-rec-item study-rec-item--${rec.priority || 'medium'}`}
+                          >
+                            <div className="row-between" style={{ gap: '8px', marginBottom: '4px' }}>
+                              <div className="row-wrap" style={{ gap: '6px' }}>
+                                <Target size={13} color="var(--accent-navy)" />
+                                <strong className="text-xs" style={{ color: 'var(--ink-primary)' }}>
+                                  {rec.topic}
+                                </strong>
+                                {rec.domain && <span className="text-xs text-muted">({rec.domain})</span>}
+                              </div>
+                              <span
+                                className={`badge mono ${
+                                  rec.priority === 'high'
+                                    ? 'badge--high'
+                                    : rec.priority === 'low'
+                                    ? 'badge--clear'
+                                    : 'badge--gold'
+                                }`}
+                                style={{ fontSize: '0.62rem', padding: '1px 6px' }}
+                              >
+                                {rec.priority === 'high'
+                                  ? 'HIGH PRIORITY'
+                                  : rec.priority === 'low'
+                                  ? 'STRENGTH'
+                                  : 'TARGETED REVIEW'}
+                              </span>
+                            </div>
+                            <p className="text-xs" style={{ color: 'var(--ink-body)', lineHeight: 1.5 }}>
+                              {rec.recommendation}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+              </>
+            )}
+          </section>
 
           {Array.isArray(res.breakdown) && res.breakdown.length > 0 && (
             <div className="stack-sm">
@@ -3628,6 +4153,9 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         recorderStatus={recorderStatus}
         recordingMode={recordingMode}
         onToggleRecordingMode={handleToggleRecordingMode}
+        onSaveEncryptedBackup={handleSaveEncryptedBackup}
+        backupSaving={backupSaving}
+        backupConfirmMsg={backupConfirmMsg}
       />
 
       {error && (
@@ -3769,10 +4297,51 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
                 </button>
               </div>
 
-              {/* Watermarked MBA Case Stem — Zero-width steganographic watermark preserved verbatim */}
-              <div className="question-stem">
-                {currentQuestion.stem || currentQuestion.prompt || currentQuestion.text}
-              </div>
+              {/* v7.0 ExamSoft-Loved Question Vignette Highlighter Bar */}
+              {(() => {
+                const rawStem = currentQuestion.stem || currentQuestion.prompt || currentQuestion.text || '';
+                const activeHighlights = stemHighlights[currentQuestion.id] || [];
+                return (
+                  <>
+                    <div className="stem-highlighter-bar">
+                      <div className="row-wrap" style={{ gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--xs"
+                          onClick={handleHighlightSelection}
+                          title="Select key facts or numbers in the case vignette, then click to highlight in warm gold"
+                        >
+                          <Highlighter size={12} /> Highlight Selection
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--xs"
+                          onClick={handleClearHighlights}
+                          disabled={activeHighlights.length === 0}
+                          title="Clear all highlights on this question"
+                        >
+                          <Eraser size={12} /> Clear Highlights
+                          {activeHighlights.length > 0 ? ` (${activeHighlights.length})` : ''}
+                        </button>
+                      </div>
+                      {highlightNotice ? (
+                        <span className="text-xs" style={{ color: 'var(--accent-gold-hover)' }} role="status">
+                          {highlightNotice}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-muted">
+                          Select text in the vignette &amp; click Highlight · Watermark preserved
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Watermarked MBA Case Stem — Zero-width steganographic watermark preserved verbatim */}
+                    <div className="question-stem" ref={stemContainerRef}>
+                      {renderHighlightedStem(rawStem, activeHighlights)}
+                    </div>
+                  </>
+                );
+              })()}
 
               {/* Question Input Surface: Spreadsheet Model | Executive Memo Essay | Shuffled MCQ */}
               {currentQuestion.type === 'spreadsheet' ? (

@@ -1,15 +1,19 @@
 {
   "name": "veritas-proctor-sentinel-desktop",
-  "version": "6.0.0",
+  "version": "7.0.0",
   "private": true,
   "type": "module",
-  "description": "VeritasProctor Sentinel Secure Browser v6.0 — Native Cross-Platform Kiosk Browser, OS Threat Sentinel & Embedded Local AI Decision Engine for Southern College MBA Proctored Assessments",
+  "description": "VeritasProctor Sentinel Secure Browser v7.0 — Native Cross-Platform Kiosk Browser, Technique-Based Anti-Overlay Sentinel, Active Loopback LLM Prober, @electron/fuses Hardening & Embedded Local AI Decision Engine for Southern College MBA Proctored Assessments",
   "main": "main.js",
+  "veritasHardening": {
+    "fusesConfig": "./fuses.config.json"
+  },
   "scripts": {
     "start": "electron .",
     "sentinel:scan": "node osSentinel.js",
     "sentinel:preflight": "node osSentinel.js --preflight",
     "sentinel:decision": "node localDecisionEngine.js",
+    "sentinel:fuses-check": "node -e \"import fs from 'node:fs'; const c = JSON.parse(fs.readFileSync('./fuses.config.json','utf8')); const f = c.fuses; const ok = f.RunAsNode===false && f.EnableCookieEncryption===true && f.EnableNodeOptionsEnvironmentVariable===false && f.EnableNodeCliInspectArguments===false && f.EnableEmbeddedAsarIntegrityValidation===true && f.OnlyLoadAppFromAsar===true; if(!ok){console.error('Fuses hardening audit failed', f); process.exit(1);} console.log('fuses.config.json verified:', JSON.stringify(f));\"",
     "build:win": "electron-builder --win nsis",
     "build:mac": "electron-builder --mac dmg",
     "build:linux": "electron-builder --linux AppImage",
@@ -19,17 +23,20 @@
     "electron": "^33.2.0"
   },
   "devDependencies": {
+    "@electron/fuses": "^1.8.0",
     "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "edu.southerncollege.veritasproctor.sentinel",
     "productName": "VeritasProctor Sentinel",
     "copyright": "Copyright © Southern College School of Business",
+    "asar": true,
     "files": [
       "main.js",
       "preload.js",
       "osSentinel.js",
       "localDecisionEngine.js",
+      "fuses.config.json",
       "package.json",
       "README.md"
     ],

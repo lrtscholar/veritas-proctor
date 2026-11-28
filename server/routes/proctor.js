@@ -16,6 +16,7 @@ import {
   verifySessionAuditChain,
   computeServerClock,
   gradeExamSession,
+  listMediaAccessLogs,
 } from '../db.js';
 import { INSTITUTION } from '../../shared/constants.js';
 import { adjudicateSession } from '../services/llmAdjudicator.js';
@@ -177,6 +178,85 @@ export function createProctorRouter(wsHub) {
     });
 
     return res.json({ session: updated });
+  });
+
+  /**
+   * POST /api/sessions/:id/legal-hold
+   * Toggles the FERPA/GDPR Legal Hold lock on an examination session to prevent
+   * automated retention purges during appeals, investigations, or formal disputes,
+   * recording a hash-chained `legal_hold_updated` audit ledger event.
+   */
+  router.post('/sessions/:id/legal-hold', (req, res) => {
+    const session = getSessionById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ error: `Session "${req.params.id}" not found.` });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawHold = body.legalHold ?? body.legal_hold;
+    if (rawHold === undefined || rawHold === null) {
+      return res.status(400).json({
+        error: 'Boolean legalHold field is required.',
+      });
+    }
+
+    const legalHold = Boolean(rawHold);
+    const actorName = String(
+      body.actorName ||
+        body.actor_name ||
+        body.proctorName ||
+        req.get('x-veritas-actor') ||
+        'Dr. Arthur Reynolds'
+    ).trim();
+    const reason = String(
+      body.reason ||
+        (legalHold
+          ? 'Institutional academic integrity legal hold enabled'
+          : 'Legal hold released by authorized institutional reviewer')
+    ).trim();
+
+    const nowIso = new Date().toISOString();
+    const updated = updateSession(session.id, {
+      legalHold,
+      legalHoldReason: legalHold ? reason : null,
+    });
+
+    const event = createEvent({
+      sessionId: session.id,
+      timestamp: nowIso,
+      source: 'proctor',
+      eventType: 'legal_hold_updated',
+      severity: 'info',
+      confidence: 1.0,
+      description: legalHold
+        ? `FERPA Legal Hold ENABLED by ${actorName}: ${reason}`
+        : `FERPA Legal Hold RELEASED by ${actorName}: ${reason}`,
+      metadata: {
+        legalHold,
+        previousLegalHold: Boolean(session.legalHold),
+        reason,
+        actorName,
+      },
+    });
+
+    wsHub?.broadcastToProctors(session.id, {
+      type: 'session_updated',
+      sessionId: session.id,
+      payload: {
+        session: updated,
+        legalHold: updated.legalHold,
+        legalHoldReason: updated.legalHoldReason,
+        event,
+      },
+      timestamp: nowIso,
+    });
+
+    return res.json({
+      session: updated,
+      legalHold: updated.legalHold,
+      legalHoldReason: updated.legalHoldReason,
+      event,
+    });
   });
 
   /**
@@ -491,6 +571,8 @@ export function createProctorRouter(wsHub) {
           scorePercent: session.scorePercent,
           breakCount: session.breakCount || 0,
           accumulatedPauseMs: session.accumulatedPauseMs || 0,
+          legalHold: Boolean(session.legalHold),
+          legalHoldReason: session.legalHoldReason || null,
           serverClock,
         },
         student: user
@@ -534,6 +616,7 @@ export function createProctorRouter(wsHub) {
           dismissedFalsePositives: events.filter((e) => e.disposition === 'dismissed_fp').length,
           events,
         },
+        ferpaMediaAccessLogs: listMediaAccessLogs(session.id),
         chatTranscript: chatMessages,
         behavioralAnalysis,
         tier3Adjudication: adjudication,
@@ -542,12 +625,19 @@ export function createProctorRouter(wsHub) {
           reviewerNotes: session.reviewerNotes,
           rubricGrades: mergedRubricGrades,
           studentAppeal: session.studentAppeal || null,
+          legalHold: Boolean(session.legalHold),
+          legalHoldReason: session.legalHoldReason || null,
         },
         complianceAttestation: {
           privacyArchitecture: 'Edge-first ONNX/WASM analysis; zero continuous raw video storage.',
           dueProcessStandard:
             'All AI-flagged anomalies require human Southern College faculty/proctor verification prior to any academic penalty.',
-          standards: ['FERPA', 'AACSB Assessment Assurance of Learning', 'LTI 1.3 Ready'],
+          standards: [
+            'FERPA',
+            'EU AI Act Art. 5 (Emotion Inference Disabled)',
+            'AACSB Assessment Assurance of Learning',
+            'LTI 1.3 Ready',
+          ],
         },
       };
 

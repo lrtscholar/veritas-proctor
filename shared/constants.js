@@ -148,6 +148,18 @@ export const TEMPORAL_FEATURE_NAMES = [
   'lighting_quality_deficit',    // 23: low-light CLAHE deficit (fairness calibrator, NOT guilt!)
 ];
 
+export const TEMPORAL_FEATURE_NAMES_V7 = [
+  ...TEMPORAL_FEATURE_NAMES,
+  'hands_below_desk_ratio',        // 24: PoseLandmarker arms/wrists out-of-frame ratio
+  'shoulder_asymmetry_or_slump',   // 25: PoseLandmarker posture tilt/slump
+  'body_part_missing_streak',      // 26: normalized missing-limb duration streak
+  'os_overlay_or_llm_port_flag',   // 27: Desktop Sentinel v6/v7 capture-excluded overlay or local LLM port (:11434/:1234)
+  'hardware_capture_vdd_flag',     // 28: USB capture card / Elgato / DisplayLink / HDMI hot-plug
+  'foreground_focus_hijack_ratio', // 29: OS active foreground window stolen by external app
+  'cursor_edge_exit_bias',         // 30: second-monitor right/left boundary cursor exit bias
+  'post_leave_answer_flip_score',  // 31: deterministic post-blur/post-exit answer flip causality
+];
+
 export const TEMPORAL_RISK_CLASSES = [
   'benign',
   'gaze_notes_risk',
