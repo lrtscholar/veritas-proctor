@@ -69,10 +69,14 @@ export function createProctorRouter(wsHub) {
       return res.status(404).json({ error: `Session "${req.params.id}" not found.` });
     }
 
+    const warningCategory =
+      req.body?.warningCategory ?? req.body?.warning_category ?? req.body?.category ?? null;
+
     const result = wsHub.handleProctorControl(session.id, {
       action,
       message: req.body?.message || '',
       proctorName: req.body?.proctorName || req.body?.proctor_name || 'Dr. Arthur Reynolds',
+      ...(warningCategory ? { warningCategory } : {}),
     });
 
     if (!result) {

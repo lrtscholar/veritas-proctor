@@ -4,6 +4,7 @@ import HomePortal from './pages/HomePortal.jsx';
 import ExamSessionPage from './pages/ExamSessionPage.jsx';
 import CompanionPage from './pages/CompanionPage.jsx';
 import ProctorDashboard from './pages/ProctorDashboard.jsx';
+import GradebookPage from './pages/GradebookPage.jsx';
 import AdminConsole from './pages/AdminConsole.jsx';
 import { api } from './engines/apiClient.js';
 
@@ -78,11 +79,12 @@ export default function App() {
     }
   }, []);
 
-  // Route matching: /, /exam/:sessionId, /companion, /companion/:code, /proctor, /admin
+  // Route matching: /, /exam/:sessionId, /companion, /companion/:code, /proctor, /gradebook, /admin
   const examMatch = currentPath.match(/^\/exam\/([^/]+)$/);
   const companionCodeMatch = currentPath.match(/^\/companion\/([^/]+)$/);
   const isCompanion = currentPath === '/companion' || Boolean(companionCodeMatch);
   const isProctor = currentPath === '/proctor';
+  const isGradebook = currentPath === '/gradebook';
   const isAdmin = currentPath === '/admin';
 
   // Update document title per view for SEO & clarity
@@ -93,17 +95,19 @@ export default function App() {
       document.title = 'Mobile Companion Camera — VeritasProctor | Southern College';
     } else if (isProctor) {
       document.title = 'Proctor Command Center — VeritasProctor | Southern College';
+    } else if (isGradebook) {
+      document.title = 'MBA Institutional Gradebook — VeritasProctor | Southern College';
     } else if (isAdmin) {
       document.title = 'Institutional Admin & LTI/SEB — VeritasProctor | Southern College';
     } else {
       document.title = 'VeritasProctor — Southern College School of Business MBA';
     }
-  }, [currentPath, Boolean(examMatch), isCompanion, isProctor, isAdmin]);
+  }, [currentPath, Boolean(examMatch), isCompanion, isProctor, isGradebook, isAdmin]);
 
   let mainClass = 'app-main';
   if (isCompanion) mainClass = 'app-main app-main--companion';
   else if (examMatch) mainClass = 'app-main app-main--exam';
-  else if (isProctor) mainClass = 'app-main app-main--wide';
+  else if (isProctor || isGradebook) mainClass = 'app-main app-main--wide';
 
   let pageView = null;
   if (examMatch) {
@@ -121,7 +125,9 @@ export default function App() {
       />
     );
   } else if (isProctor) {
-    pageView = <ProctorDashboard currentUser={currentUser} />;
+    pageView = <ProctorDashboard currentUser={currentUser} navigate={navigate} />;
+  } else if (isGradebook) {
+    pageView = <GradebookPage currentUser={currentUser} navigate={navigate} />;
   } else if (isAdmin) {
     pageView = <AdminConsole navigate={navigate} />;
   } else {

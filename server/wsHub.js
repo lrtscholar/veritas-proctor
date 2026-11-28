@@ -98,8 +98,46 @@ export function createWsHub(httpServer, options = {}) {
   const fleetProctors = new Set();
   /** @type {Map<string, { tcnAttention: any, updatedAt: string }>} */
   const latestTelemetry = new Map();
+  /** @type {Map<string, Array<{ eventId: string|null, eventType: string, severity: string, source: string, description: string, timestamp: string, snapshotData: string }>>} */
+  const latestSnapshots = new Map();
+  const MAX_CACHED_SNAPSHOTS_PER_SESSION = 20;
   /** @type {Map<string, { timer: NodeJS.Timeout, disconnectedAt: string, graceMs: number }>} */
   const companionGraceTimers = new Map();
+
+  function getRecentSnapshots(sessionId) {
+    if (!sessionId) return [];
+    return [...(latestSnapshots.get(sessionId) || [])];
+  }
+
+  function recordQuestionableSnapshot(sessionId, payload, excludeWs = null) {
+    if (!sessionId || !payload || typeof payload.snapshotData !== 'string' || !payload.snapshotData.trim()) {
+      return null;
+    }
+
+    const snap = {
+      eventId: payload.eventId || payload.id || null,
+      eventType: String(payload.eventType || payload.event_type || 'questionable_snapshot'),
+      severity: String(payload.severity || 'medium').toLowerCase(),
+      source: String(payload.source || 'primary_cam'),
+      description: String(payload.description || ''),
+      timestamp: payload.timestamp || new Date().toISOString(),
+      snapshotData: payload.snapshotData,
+    };
+
+    const existing = latestSnapshots.get(sessionId) || [];
+    const deduped = snap.eventId
+      ? existing.filter((item) => item.eventId !== snap.eventId)
+      : existing;
+    deduped.push(snap);
+    if (deduped.length > MAX_CACHED_SNAPSHOTS_PER_SESSION) {
+      deduped.splice(0, deduped.length - MAX_CACHED_SNAPSHOTS_PER_SESSION);
+    }
+    latestSnapshots.set(sessionId, deduped);
+
+    const out = envelope('questionable_snapshot', sessionId, snap);
+    broadcastToProctors(sessionId, out, excludeWs);
+    return snap;
+  }
 
   function cancelCompanionGraceTimer(sessionId) {
     const pending = companionGraceTimers.get(sessionId);
@@ -208,6 +246,12 @@ export function createWsHub(httpServer, options = {}) {
     if (cachedTcn) {
       sendJson(ws, envelope('tcn_attention_update', sessionId, cachedTcn));
     }
+    const cachedSnaps = latestSnapshots.get(sessionId);
+    if (cachedSnaps && cachedSnaps.length > 0) {
+      for (const snap of cachedSnaps) {
+        sendJson(ws, envelope('questionable_snapshot', sessionId, snap));
+      }
+    }
   }
 
   function handleProctorControl(sessionId, payload, originWs = null) {
@@ -219,7 +263,26 @@ export function createWsHub(httpServer, options = {}) {
     if (!session) return null;
 
     const proctorName = payload?.proctorName || 'Southern College Proctor';
-    const message = payload?.message || '';
+    const rawWarningCategory =
+      payload?.warningCategory ?? payload?.warning_category ?? payload?.category ?? null;
+    const warningCategory = rawWarningCategory
+      ? String(rawWarningCategory).trim().toLowerCase()
+      : null;
+
+    const defaultCategoryMessages = {
+      body_visibility:
+        'Please adjust your webcam framing so your face, shoulders, and both hands remain clearly visible.',
+      gaze:
+        'Please keep your eyes focused on your examination screen and avoid repeated off-screen glances.',
+      device:
+        'Please ensure all unauthorized electronic devices, phones, and notes are removed from your testing workspace.',
+    };
+
+    const message =
+      String(payload?.message || '').trim() ||
+      (action === 'warn' && warningCategory && defaultCategoryMessages[warningCategory]
+        ? defaultCategoryMessages[warningCategory]
+        : '');
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -281,6 +344,7 @@ export function createWsHub(httpServer, options = {}) {
       metadata: {
         action,
         proctorName,
+        ...(warningCategory ? { warningCategory } : {}),
         previousStatus: session.status,
         nextStatus: updatedSession.status,
         accumulatedPauseMs: updatedSession.accumulatedPauseMs,
@@ -301,6 +365,7 @@ export function createWsHub(httpServer, options = {}) {
       action,
       message,
       proctorName,
+      ...(warningCategory ? { warningCategory } : {}),
       status: updatedSession.status,
       serverClock,
       event,
@@ -311,6 +376,18 @@ export function createWsHub(httpServer, options = {}) {
     sendToCompanion(sessionId, controlMsg);
     broadcastToProctors(sessionId, controlMsg, originWs);
 
+    if (action === 'warn' && warningCategory === 'body_visibility') {
+      const bodyWarnMsg = envelope('body_part_warning', sessionId, {
+        warningCategory,
+        message,
+        proctorName,
+        missingParts: Array.isArray(payload?.missingParts) ? payload.missingParts : [],
+        event,
+      });
+      sendToStudent(sessionId, bodyWarnMsg);
+      broadcastToProctors(sessionId, bodyWarnMsg, originWs);
+    }
+
     if (chatMessage) {
       const chatEnv = envelope('proctor_chat', sessionId, chatMessage);
       sendToStudent(sessionId, chatEnv);
@@ -320,6 +397,7 @@ export function createWsHub(httpServer, options = {}) {
     return {
       session: updatedSession,
       action,
+      ...(warningCategory ? { warningCategory } : {}),
       deliveredToStudent,
       serverClock,
       event,
@@ -619,7 +697,7 @@ export function createWsHub(httpServer, options = {}) {
       })
     );
 
-    // Immediately hydrate late-joining proctor/admin with cached frames & TCN attention state
+    // Immediately hydrate late-joining proctor/admin with cached frames, TCN attention & questionable snapshots
     if (isPrivilegedRoleName(role)) {
       if (sessionId) {
         hydrateProctorSession(ws, sessionId);
@@ -627,6 +705,11 @@ export function createWsHub(httpServer, options = {}) {
         for (const [sid, entry] of latestTelemetry.entries()) {
           if (entry?.tcnAttention) {
             sendJson(ws, envelope('tcn_attention_update', sid, entry.tcnAttention));
+          }
+        }
+        for (const [sid, snaps] of latestSnapshots.entries()) {
+          for (const snap of snaps) {
+            sendJson(ws, envelope('questionable_snapshot', sid, snap));
           }
         }
       }
@@ -810,6 +893,113 @@ export function createWsHub(httpServer, options = {}) {
         return;
       }
 
+      if (type === 'questionable_snapshot') {
+        if (ws.meta.role !== 'student' && ws.meta.role !== 'companion' && !isPrivilegedRole) {
+          sendJson(
+            ws,
+            envelope('error', ws.meta.sessionId || null, {
+              code: 'FORBIDDEN',
+              message: 'Unauthorized role cannot emit questionable_snapshot.',
+            })
+          );
+          return;
+        }
+        // Strict session isolation: student/companion sockets can NEVER spoof a foreign sessionId
+        if (!isPrivilegedRole && msg?.sessionId && msg.sessionId !== ws.meta.sessionId) {
+          sendJson(
+            ws,
+            envelope('error', ws.meta.sessionId || null, {
+              code: 'FORBIDDEN',
+              message: 'Cross-session questionable_snapshot emission is strictly prohibited.',
+            })
+          );
+          return;
+        }
+        const boundSessionId = isPrivilegedRole ? targetSessionId : ws.meta.sessionId;
+        if (!boundSessionId || typeof payload?.snapshotData !== 'string' || !payload.snapshotData.trim()) {
+          return;
+        }
+        recordQuestionableSnapshot(
+          boundSessionId,
+          {
+            eventId: payload.eventId || null,
+            eventType: payload.eventType || 'questionable_snapshot',
+            severity: payload.severity || 'medium',
+            source:
+              payload.source ||
+              (ws.meta.role === 'companion' ? 'companion_cam' : 'primary_cam'),
+            description: payload.description || '',
+            timestamp: payload.timestamp || new Date().toISOString(),
+            snapshotData: payload.snapshotData,
+          },
+          ws
+        );
+        return;
+      }
+
+      if (type === 'body_part_warning') {
+        if (isPrivilegedRole) {
+          handleProctorControl(
+            targetSessionId,
+            {
+              ...payload,
+              action: 'warn',
+              warningCategory: payload?.warningCategory || 'body_visibility',
+              message:
+                payload?.message ||
+                'Please keep your face, shoulders, and both hands clearly visible inside the camera frame.',
+            },
+            ws
+          );
+          return;
+        }
+        if (ws.meta.role === 'student') {
+          if (msg?.sessionId && msg.sessionId !== ws.meta.sessionId) {
+            sendJson(
+              ws,
+              envelope('error', ws.meta.sessionId || null, {
+                code: 'FORBIDDEN',
+                message: 'Cross-session body_part_warning emission is strictly prohibited.',
+              })
+            );
+            return;
+          }
+          const boundSessionId = ws.meta.sessionId;
+          if (!boundSessionId) return;
+          const out = envelope('body_part_warning', boundSessionId, {
+            ...payload,
+            source: payload?.source || 'primary_cam',
+            warningCategory: payload?.warningCategory || 'body_visibility',
+          });
+          broadcastToProctors(boundSessionId, out, ws);
+        }
+        return;
+      }
+
+      if (type === 'send_student_warning') {
+        if (!isPrivilegedRole) {
+          sendJson(
+            ws,
+            envelope('error', targetSessionId, {
+              code: 'FORBIDDEN',
+              message: 'Only authorized proctor connections may emit send_student_warning.',
+            })
+          );
+          return;
+        }
+        handleProctorControl(
+          targetSessionId,
+          {
+            ...payload,
+            action: 'warn',
+            warningCategory:
+              payload?.warningCategory || payload?.warning_category || payload?.category || 'general',
+          },
+          ws
+        );
+        return;
+      }
+
       if (type === 'proctor_control') {
         if (!isPrivilegedRole) {
           sendJson(
@@ -951,10 +1141,13 @@ export function createWsHub(httpServer, options = {}) {
     wss,
     companionGraceMs,
     latestTelemetry,
+    latestSnapshots,
     getPresence,
     getLatestTelemetry(sessionId) {
       return latestTelemetry.get(sessionId) || null;
     },
+    getRecentSnapshots,
+    recordQuestionableSnapshot,
     broadcastToProctors,
     broadcastToSession,
     sendToStudent,
@@ -967,6 +1160,7 @@ export function createWsHub(httpServer, options = {}) {
         activeRooms: rooms.size,
         fleetProctors: fleetProctors.size,
         cachedTcnSessions: latestTelemetry.size,
+        cachedSnapshotSessions: latestSnapshots.size,
         pendingCompanionGraceTimers: companionGraceTimers.size,
       };
     },
@@ -987,6 +1181,7 @@ export function createWsHub(httpServer, options = {}) {
       rooms.clear();
       fleetProctors.clear();
       latestTelemetry.clear();
+      latestSnapshots.clear();
       return new Promise((resolve) => {
         wss.close(() => resolve());
       });

@@ -80,7 +80,7 @@ function hmacWithSecret(value, secret) {
 }
 
 function buildDesktopCanonicalBody(envelope) {
-  return JSON.stringify({
+  const body = {
     agentName: envelope.agentName,
     agentVersion: envelope.agentVersion,
     institution: envelope.institution,
@@ -100,7 +100,16 @@ function buildDesktopCanonicalBody(envelope) {
     vmHypervisor: envelope.vmHypervisor ?? null,
     issuedAt: envelope.issuedAt,
     nonce: envelope.nonce,
-  });
+  };
+
+  if (envelope.osRiskScore !== undefined) body.osRiskScore = envelope.osRiskScore;
+  if (envelope.osRiskTier !== undefined) body.osRiskTier = envelope.osRiskTier;
+  if (envelope.suspiciousPorts !== undefined) body.suspiciousPorts = envelope.suspiciousPorts;
+  if (envelope.hardwareDeltaCount !== undefined) body.hardwareDeltaCount = envelope.hardwareDeltaCount;
+  if (envelope.foregroundHijackCount !== undefined) body.foregroundHijackCount = envelope.foregroundHijackCount;
+  if (envelope.localDecisionSummary !== undefined) body.localDecisionSummary = envelope.localDecisionSummary;
+
+  return JSON.stringify(body);
 }
 
 function buildExtensionCanonicalBody(envelope) {
@@ -405,8 +414,8 @@ export function createDownloadsRouter(wsHub) {
       },
       desktopAgent: {
         id: 'veritas-sentinel-desktop',
-        name: 'VeritasProctor Sentinel Desktop Kiosk & OS Agent',
-        version: '4.0.0',
+        name: 'VeritasProctor Sentinel Secure Browser & OS Agent',
+        version: '6.0.0',
         downloadUrl: '/api/downloads/desktop-agent.zip',
         filename: 'veritas-proctor-sentinel-desktop.zip',
         available: deskStats.available,
@@ -414,11 +423,12 @@ export function createDownloadsRouter(wsHub) {
         sizeBytes: deskStats.totalBytes,
         supportedPlatforms: ['Windows 10/11', 'macOS 13+', 'Linux'],
         capabilities: [
-          'Electron setContentProtection OS-level anti-screen-capture & invisible overlay defense',
-          '46+ OS process & stealth AI overlay signatures across 6 threat categories (Cluely, InterviewCoder, OBS Studio, TeamViewer, AnyDesk, RustDesk, Discord, VirtualBox/VMware)',
-          'OS-level clipboard lock & fullscreen kiosk shortcut suppression during high-stakes assessments',
-          'Multi-display hardware & hypervisor/VM detection',
-          'Cryptographically signed HMAC-SHA256 desktop attestation envelopes bridged directly to VeritasProctor',
+          'Embedded Lightweight Local AI + Deterministic Decision Engine (12→16→4 Float32 MLP + hard rules running natively in 0.02 ms)',
+          'Electron setContentProtection OS-level anti-screen-capture & strict Southern College origin allowlist',
+          '53 OS process & stealth AI overlay signatures (Cluely, Interview Coder, Parakeet, OBS, TeamViewer, AnyDesk, RustDesk, Discord, VMware/VirtualBox)',
+          'Local AI / LLM & remote-desktop TCP port scanner (Ollama :11434, LM Studio :1234, vLLM :8000, VNC :5900, RDP :3389, SOCKS/MITM proxies)',
+          'Active foreground window focus-steal auditor, USB/HDMI capture-card hot-plug delta detector & Pre-Flight Environment Kill-Gate',
+          'Low-level shortcut interceptor (PrintScreen, F12, Cmd+Shift+3/4/5, Alt+F4), clipboard wipe & HMAC-SHA256 signed attestations',
         ],
         privacyGuarantee:
           'Runs strictly on demand for the duration of your examination with zero persistent background daemon, zero filesystem inspection, and process-name signature matching only.',

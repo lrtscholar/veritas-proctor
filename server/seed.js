@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   getDb,
   upsertUser,
@@ -10,9 +14,233 @@ import {
   listSessionEvents,
   createEvent,
   addChatMessage,
+  createMediaClip,
+  getMediaClipById,
 } from './db.js';
 import { ACCOMMODATION_PRESETS } from '../shared/constants.js';
 import { runLocalExpertAdjudicator } from './services/llmAdjudicator.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SEED_RECORDINGS_DIR = path.resolve(__dirname, 'data', 'recordings');
+
+function buildAnnotatedEvidenceSvg({
+  cameraLabel,
+  severityColor,
+  alertLabel,
+  subLabel,
+  scene,
+}) {
+  let sceneMarkup = '';
+  if (scene === 'companion_phone') {
+    sceneMarkup = `
+      <rect x="64" y="156" width="290" height="150" rx="8" fill="#1e293b" stroke="#475569" stroke-width="2"/>
+      <rect x="78" y="170" width="262" height="104" rx="4" fill="#0f172a" stroke="#334155"/>
+      <text x="94" y="218" fill="#94a3b8" font-family="monospace" font-size="13">MBA 640 — Q3 CAPM BETA</text>
+      <text x="94" y="242" fill="#64748b" font-family="monospace" font-size="11">EXAM LOCK ACTIVE</text>
+      <rect x="392" y="182" width="118" height="136" rx="14" fill="#172554" stroke="#60a5fa" stroke-width="2"/>
+      <rect x="402" y="196" width="98" height="106" rx="6" fill="#1d4ed8" fill-opacity="0.45"/>
+      <rect x="378" y="168" width="146" height="162" rx="6" fill="none" stroke="${severityColor}" stroke-width="3" stroke-dasharray="8 4"/>
+      <rect x="378" y="142" width="184" height="24" rx="4" fill="${severityColor}"/>
+      <text x="386" y="158" fill="#ffffff" font-family="monospace" font-size="12" font-weight="bold">CELL PHONE 94% [BBOX 6.4%]</text>
+    `;
+  } else if (scene === 'primary_gaze_reach') {
+    sceneMarkup = `
+      <ellipse cx="290" cy="148" rx="56" ry="70" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+      <path d="M196 318 C206 238 238 214 290 214 C342 214 374 238 384 318" fill="#1e293b" stroke="#22c55e" stroke-width="2.5"/>
+      <circle cx="222" cy="242" r="5" fill="#22c55e"/>
+      <circle cx="358" cy="242" r="5" fill="#22c55e"/>
+      <line x1="222" y1="242" x2="358" y2="242" stroke="#22c55e" stroke-width="2" stroke-dasharray="4 3"/>
+      <line x1="358" y1="242" x2="458" y2="288" stroke="${severityColor}" stroke-width="3"/>
+      <circle cx="458" cy="288" r="7" fill="${severityColor}"/>
+      <line x1="304" y1="142" x2="466" y2="246" stroke="${severityColor}" stroke-width="3" stroke-dasharray="6 4"/>
+      <polygon points="466,246 452,245 459,233" fill="${severityColor}"/>
+      <rect x="220" y="68" width="144" height="162" rx="6" fill="none" stroke="${severityColor}" stroke-width="2.5"/>
+      <rect x="220" y="44" width="234" height="24" rx="4" fill="${severityColor}"/>
+      <text x="228" y="60" fill="#ffffff" font-family="monospace" font-size="12" font-weight="bold">GAZE -31° PITCH / +18° YAW</text>
+      <rect x="412" y="256" width="186" height="58" rx="6" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6 4"/>
+      <text x="420" y="274" fill="#fbbf24" font-family="monospace" font-size="11" font-weight="bold">HAND OFF-DESK REACH</text>
+    `;
+  } else if (scene === 'audio_lipsync') {
+    sceneMarkup = `
+      <ellipse cx="320" cy="136" rx="52" ry="64" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
+      <rect x="292" y="162" width="56" height="22" rx="4" fill="none" stroke="#22c55e" stroke-width="2.5"/>
+      <text x="358" y="177" fill="#4ade80" font-family="monospace" font-size="11">LIPS STATIONARY Δ0.008</text>
+      <rect x="52" y="232" width="536" height="92" rx="8" fill="#0f172a" stroke="${severityColor}" stroke-width="2"/>
+      <text x="68" y="254" fill="#fca5a5" font-family="monospace" font-size="12" font-weight="bold">SILERO VAD v5 — EXTERNAL VOICE CADENCE (74% SPEECH / 6.2s)</text>
+      <path d="M68 296 L92 276 L112 312 L134 268 L156 308 L178 272 L202 314 L224 264 L248 310 L272 270 L298 314 L322 266 L346 308 L370 272 L396 312 L420 268 L444 306 L468 274 L492 310 L516 278 L540 296 L568 296" fill="none" stroke="${severityColor}" stroke-width="3"/>
+    `;
+  } else {
+    sceneMarkup = `
+      <g transform="rotate(14 320 190)">
+        <rect x="96" y="128" width="448" height="164" rx="8" fill="#1e293b" stroke="#64748b" stroke-width="2"/>
+        <line x1="96" y1="210" x2="544" y2="210" stroke="#f59e0b" stroke-width="2" stroke-dasharray="10 6"/>
+      </g>
+      <rect x="166" y="148" width="308" height="72" rx="8" fill="#0f172a" fill-opacity="0.88" stroke="${severityColor}" stroke-width="2.5"/>
+      <text x="186" y="178" fill="#fbbf24" font-family="monospace" font-size="15" font-weight="bold">GYROSCOPE TILT +29.2°</text>
+      <text x="186" y="202" fill="#cbd5e1" font-family="monospace" font-size="12">PERIPHERAL DESK COVERAGE SHIFTED</text>
+    `;
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#020617"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <g opacity="0.14" stroke="#38bdf8" stroke-width="1">
+    <line x1="0" y1="90" x2="640" y2="90"/>
+    <line x1="0" y1="180" x2="640" y2="180"/>
+    <line x1="0" y1="270" x2="640" y2="270"/>
+    <line x1="160" y1="0" x2="160" y2="360"/>
+    <line x1="320" y1="0" x2="320" y2="360"/>
+    <line x1="480" y1="0" x2="480" y2="360"/>
+  </g>
+  ${sceneMarkup}
+  <rect x="0" y="0" width="640" height="34" fill="#020617" fill-opacity="0.9"/>
+  <circle cx="18" cy="17" r="5" fill="${severityColor}"/>
+  <text x="32" y="21" fill="#f8fafc" font-family="monospace" font-size="12" font-weight="bold">${cameraLabel}</text>
+  <text x="624" y="21" text-anchor="end" fill="#94a3b8" font-family="monospace" font-size="11">VERITASPROCTOR EDGE AI</text>
+  <rect x="0" y="328" width="640" height="32" fill="#020617" fill-opacity="0.92"/>
+  <text x="14" y="348" fill="${severityColor}" font-family="monospace" font-size="12" font-weight="bold">${alertLabel}</text>
+  <text x="626" y="348" text-anchor="end" fill="#cbd5e1" font-family="monospace" font-size="11">${subLabel}</text>
+</svg>`;
+
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+function buildElenaEvidenceSnapshots() {
+  return {
+    'evt-elena-2': buildAnnotatedEvidenceSvg({
+      cameraLabel: 'COMPANION CAM • 55° SIDE DESK GUARD',
+      severityColor: '#ef4444',
+      alertLabel: 'CRITICAL: UNAUTHORIZED SMARTPHONE DETECTED',
+      subLabel: 'MBA 640 • ELENA VANCE • Q3',
+      scene: 'companion_phone',
+    }),
+    'evt-elena-3': buildAnnotatedEvidenceSvg({
+      cameraLabel: 'PRIMARY WEBCAM • POSE + GAZE ENGINE',
+      severityColor: '#f97316',
+      alertLabel: 'HIGH: OFF-DESK ARM REACH &amp; DOWNWARD GAZE',
+      subLabel: 'MBA 640 • ELENA VANCE • 8.6s',
+      scene: 'primary_gaze_reach',
+    }),
+    'evt-elena-5': buildAnnotatedEvidenceSvg({
+      cameraLabel: 'PRIMARY WEBCAM + SILERO VAD AUDIO GUARD',
+      severityColor: '#ef4444',
+      alertLabel: 'CRITICAL: AUDIO LIP-SYNC MISMATCH (EXTERNAL VOICE)',
+      subLabel: 'MBA 640 • ELENA VANCE • Q6',
+      scene: 'audio_lipsync',
+    }),
+    'evt-elena-6': buildAnnotatedEvidenceSvg({
+      cameraLabel: 'COMPANION CAM • GYROSCOPE PERIMETER SENSOR',
+      severityColor: '#f59e0b',
+      alertLabel: 'HIGH: COMPANION CAMERA LATERAL TILT (+29.2°)',
+      subLabel: 'MBA 640 • ELENA VANCE',
+      scene: 'companion_tilt',
+    }),
+  };
+}
+
+/**
+ * Generates a deterministic, valid minimal EBML/WebM container binary buffer (4096 bytes)
+ * carrying proper WebM EBML header, Segment, Info, VP8 TrackEntry, Cluster, and EBML Void
+ * padding so HTTP 206 byte-range streaming & SHA-256 verification work out of the box.
+ */
+function buildMinimalWebmClipBuffer() {
+  const ebmlHeaderBody = Buffer.from([
+    0x42, 0x86, 0x81, 0x01, // EBMLVersion = 1
+    0x42, 0xf7, 0x81, 0x01, // EBMLReadVersion = 1
+    0x42, 0xf2, 0x81, 0x04, // EBMLMaxIDLength = 4
+    0x42, 0xf3, 0x81, 0x08, // EBMLMaxSizeLength = 8
+    0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d, // DocType = "webm"
+    0x42, 0x87, 0x81, 0x02, // DocTypeVersion = 2
+    0x42, 0x85, 0x81, 0x02, // DocTypeReadVersion = 2
+  ]);
+  const ebmlHeader = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80 | ebmlHeaderBody.length]),
+    ebmlHeaderBody,
+  ]);
+
+  const infoBody = Buffer.from([
+    0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40, // TimecodeScale = 1,000,000 ns
+    0x44, 0x89, 0x84, 0x46, 0x3b, 0x80, 0x00, // Duration = 12000.0 ms (float32)
+  ]);
+  const infoElem = Buffer.concat([
+    Buffer.from([0x15, 0x49, 0xa9, 0x66, 0x80 | infoBody.length]),
+    infoBody,
+  ]);
+
+  const videoSettings = Buffer.from([
+    0xb0, 0x82, 0x02, 0x80, // PixelWidth = 640
+    0xba, 0x82, 0x01, 0x68, // PixelHeight = 360
+  ]);
+  const trackEntryBody = Buffer.concat([
+    Buffer.from([
+      0xd7, 0x81, 0x01, // TrackNumber = 1
+      0x73, 0xc5, 0x81, 0x01, // TrackUID = 1
+      0x83, 0x81, 0x01, // TrackType = 1 (video)
+      0x86, 0x85, 0x56, 0x5f, 0x56, 0x50, 0x38, // CodecID = "V_VP8"
+      0xe0, 0x80 | videoSettings.length,
+    ]),
+    videoSettings,
+  ]);
+  const trackEntry = Buffer.concat([
+    Buffer.from([0xae, 0x80 | trackEntryBody.length]),
+    trackEntryBody,
+  ]);
+  const tracksElem = Buffer.concat([
+    Buffer.from([0x16, 0x54, 0xae, 0x6b, 0x80 | trackEntry.length]),
+    trackEntry,
+  ]);
+
+  // Minimal Cluster with Timecode 0 + SimpleBlock carrying a synthetic VP8 keyframe stub
+  const vp8Payload = Buffer.from([
+    0x81, 0x00, 0x00, 0x80, // SimpleBlock header (track=1, timecode=0, keyframe)
+    0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0x68, 0x01, // VP8 keyframe sync code 9d 01 2a
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  const clusterBody = Buffer.concat([
+    Buffer.from([0xe7, 0x81, 0x00]), // Timecode = 0
+    Buffer.from([0xa3, 0x80 | vp8Payload.length]),
+    vp8Payload,
+  ]);
+  const clusterElem = Buffer.concat([
+    Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | clusterBody.length]),
+    clusterBody,
+  ]);
+
+  const targetTotalSize = 4096;
+  const segmentHeaderSize = 12; // 4-byte ID (18 53 80 67) + 8-byte unknown/explicit size
+  const prefixContent = Buffer.concat([infoElem, tracksElem, clusterElem]);
+  const voidHeaderSize = 3; // 0xEC + 2-byte VINT size
+  const voidPayloadSize =
+    targetTotalSize - ebmlHeader.length - segmentHeaderSize - prefixContent.length - voidHeaderSize;
+
+  const voidSizeVint = Buffer.from([
+    0x40 | ((voidPayloadSize >> 8) & 0x3f),
+    voidPayloadSize & 0xff,
+  ]);
+  const voidElem = Buffer.concat([
+    Buffer.from([0xec]),
+    voidSizeVint,
+    Buffer.alloc(voidPayloadSize, 0x00),
+  ]);
+
+  const segmentContent = Buffer.concat([prefixContent, voidElem]);
+  const segmentSizeBuf = Buffer.alloc(8);
+  segmentSizeBuf[0] = 0x01; // 8-byte EBML VINT marker
+  segmentSizeBuf.writeUInt32BE(segmentContent.length, 4);
+
+  return Buffer.concat([
+    ebmlHeader,
+    Buffer.from([0x18, 0x53, 0x80, 0x67]),
+    segmentSizeBuf,
+    segmentContent,
+  ]);
+}
 
 const DEMO_USERS = [
   {
@@ -1215,6 +1443,8 @@ export function seedDatabase() {
     const cluster2Base = now - 41 * min;
     const cluster3Base = now - 31 * min;
 
+    const elenaSnapshots = buildElenaEvidenceSnapshots();
+
     const elenaEvents = [
       createEvent({
         id: 'evt-elena-1',
@@ -1237,6 +1467,7 @@ export function seedDatabase() {
         confidence: 0.94,
         description: 'Peripheral desk camera detected an unauthorized second smartphone illuminated beside laptop trackpad.',
         metadata: { objectClass: 'cell phone', bboxAreaPct: 6.4, questionId: 'mba640-q3' },
+        snapshotData: elenaSnapshots['evt-elena-2'],
         disposition: 'confirmed',
       }),
       createEvent({
@@ -1249,6 +1480,7 @@ export function seedDatabase() {
         confidence: 0.89,
         description: 'Sustained downward gaze (-31° pitch) and right hand reaching off keyboard toward secondary device.',
         metadata: { pitchDeg: -31, yawDeg: 18, handOffDesk: true, durationSec: 8.6 },
+        snapshotData: elenaSnapshots['evt-elena-3'],
         disposition: 'confirmed',
       }),
       createEvent({
@@ -1274,6 +1506,7 @@ export function seedDatabase() {
         confidence: 0.88,
         description: 'Speech VAD active (6.2s voice cadence) while candidate jaw/lip landmarks remained stationary — external speaker or off-camera voice.',
         metadata: { speechRatio: 0.74, lipApertureDelta: 0.008, questionId: 'mba640-q6' },
+        snapshotData: elenaSnapshots['evt-elena-5'],
         disposition: 'confirmed',
       }),
       createEvent({
@@ -1286,6 +1519,7 @@ export function seedDatabase() {
         confidence: 0.84,
         description: 'Companion smartphone gyroscope registered 29° lateral tilt shifting desk coverage angle.',
         metadata: { tiltDelta: 29.2, lightLevel: 0.61 },
+        snapshotData: elenaSnapshots['evt-elena-6'],
         disposition: 'unreviewed',
       }),
       // Cluster 3: Browser tab switch + clipboard copy attempt (within 6s)
@@ -1629,6 +1863,48 @@ export function seedDatabase() {
       getDb()
         .prepare('UPDATE sessions SET llm_adjudication_json = ? WHERE id = ?')
         .run(JSON.stringify(adj), id);
+    }
+  }
+
+  // 9. Idempotent v6.0 backfill: annotated evidence snapshots + recorded incident WebM clip for elena-640-demo
+  if (getSessionById('elena-640-demo')) {
+    const elenaSnapshots = buildElenaEvidenceSnapshots();
+    const updateSnapStmt = getDb().prepare(
+      "UPDATE events SET snapshot_data = ? WHERE id = ? AND (snapshot_data IS NULL OR snapshot_data = '')"
+    );
+    for (const [evtId, snapDataUrl] of Object.entries(elenaSnapshots)) {
+      updateSnapStmt.run(snapDataUrl, evtId);
+    }
+
+    const elenaClipDir = path.resolve(SEED_RECORDINGS_DIR, 'elena-640-demo');
+    const elenaClipPath = path.resolve(elenaClipDir, 'elena-640-incident-clip.webm');
+    let clipBuffer;
+    if (!fs.existsSync(elenaClipPath)) {
+      fs.mkdirSync(elenaClipDir, { recursive: true });
+      clipBuffer = buildMinimalWebmClipBuffer();
+      fs.writeFileSync(elenaClipPath, clipBuffer);
+    } else {
+      clipBuffer = fs.readFileSync(elenaClipPath);
+    }
+
+    if (!getMediaClipById('elena-640-incident-clip')) {
+      const clipSha256 = crypto.createHash('sha256').update(clipBuffer).digest('hex');
+      createMediaClip({
+        id: 'elena-640-incident-clip',
+        sessionId: 'elena-640-demo',
+        clipType: 'incident_clip',
+        source: 'companion_cam',
+        mimeType: 'video/webm',
+        filePath: 'server/data/recordings/elena-640-demo/elena-640-incident-clip.webm',
+        sizeBytes: clipBuffer.length,
+        durationSec: 12.0,
+        startOffsetSec: 960,
+        eventId: 'evt-elena-2',
+        reason:
+          'Auto-recorded incident clip: unauthorized second smartphone illuminated beside laptop trackpad during Q3',
+        sha256Hash: clipSha256,
+        createdAt: new Date(now - 52 * min).toISOString(),
+      });
     }
   }
 

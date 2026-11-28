@@ -4,6 +4,7 @@ client/public/ort/
 client/public/mediapipe/
 server/data/*.db*
 server/data/*.json
+server/data/recordings/
 .env
 .DS_Store
 *.log

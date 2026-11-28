@@ -142,6 +142,39 @@ function hydrateChatMessage(row) {
   };
 }
 
+function hydrateMediaClip(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    clipType: row.clip_type,
+    source: row.source,
+    mimeType: row.mime_type,
+    filePath: row.file_path,
+    sizeBytes: Number(row.size_bytes ?? 0),
+    durationSec: Number(row.duration_sec ?? 0),
+    startOffsetSec: Number(row.start_offset_sec ?? 0),
+    eventId: row.event_id || null,
+    reason: row.reason || null,
+    sha256Hash: row.sha256_hash,
+    createdAt: row.created_at,
+  };
+}
+
+function hydrateGradebookAdjustment(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    examId: row.exam_id,
+    sessionId: row.session_id || null,
+    adjustmentType: row.adjustment_type,
+    payload: safeJsonParse(row.payload_json, {}),
+    reason: row.reason || '',
+    appliedBy: row.applied_by || 'Faculty',
+    createdAt: row.created_at,
+  };
+}
+
 function computeGenesisHash(sessionId) {
   return sha256Hex(`GENESIS:${sessionId}`);
 }
@@ -336,6 +369,33 @@ function createSchema(db) {
       value_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS media_clips (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      clip_type TEXT NOT NULL DEFAULT 'incident_clip',
+      source TEXT NOT NULL DEFAULT 'primary_cam',
+      mime_type TEXT NOT NULL DEFAULT 'video/webm',
+      file_path TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      duration_sec REAL NOT NULL DEFAULT 0,
+      start_offset_sec REAL NOT NULL DEFAULT 0,
+      event_id TEXT,
+      reason TEXT,
+      sha256_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS gradebook_adjustments (
+      id TEXT PRIMARY KEY,
+      exam_id TEXT NOT NULL,
+      session_id TEXT,
+      adjustment_type TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      reason TEXT NOT NULL DEFAULT '',
+      applied_by TEXT NOT NULL DEFAULT 'Faculty',
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent v3.0 / v4.0 / v5.0 column migrations for pre-existing veritas.db instances
@@ -363,6 +423,11 @@ function createSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq_num);
     CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
     CREATE INDEX IF NOT EXISTS idx_chat_session_id ON chat_messages(session_id);
+    CREATE INDEX IF NOT EXISTS idx_media_clips_session_id ON media_clips(session_id);
+    CREATE INDEX IF NOT EXISTS idx_media_clips_event_id ON media_clips(event_id);
+    CREATE INDEX IF NOT EXISTS idx_gradebook_adj_exam_id ON gradebook_adjustments(exam_id);
+    CREATE INDEX IF NOT EXISTS idx_gradebook_adj_session_id ON gradebook_adjustments(session_id);
+    CREATE INDEX IF NOT EXISTS idx_gradebook_adj_type ON gradebook_adjustments(adjustment_type);
   `);
 
   backfillAuditChains(db);
@@ -1293,6 +1358,144 @@ export function listChatMessages(sessionId) {
     .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC')
     .all(sessionId)
     .map(hydrateChatMessage);
+}
+
+/* ========================= RECORDED EXAM MEDIA CLIPS ========================= */
+
+export function createMediaClip({
+  id,
+  sessionId,
+  clipType = 'incident_clip',
+  source = 'primary_cam',
+  mimeType = 'video/webm',
+  filePath,
+  sizeBytes = 0,
+  durationSec = 0,
+  startOffsetSec = 0,
+  eventId = null,
+  reason = null,
+  sha256Hash,
+  createdAt = new Date().toISOString(),
+}) {
+  const db = getDb();
+  const clipId = id || generateId('clip');
+  db.prepare(
+    `INSERT INTO media_clips (
+      id, session_id, clip_type, source, mime_type, file_path,
+      size_bytes, duration_sec, start_offset_sec, event_id, reason, sha256_hash, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    clipId,
+    sessionId,
+    String(clipType || 'incident_clip'),
+    String(source || 'primary_cam'),
+    String(mimeType || 'video/webm'),
+    String(filePath),
+    Math.max(0, Math.round(Number(sizeBytes || 0))),
+    Math.max(0, Number(durationSec || 0)),
+    Math.max(0, Number(startOffsetSec || 0)),
+    eventId || null,
+    reason || null,
+    String(sha256Hash || ''),
+    createdAt
+  );
+  return getMediaClipById(clipId);
+}
+
+export function listMediaClips(sessionId) {
+  const db = getDb();
+  return db
+    .prepare(
+      'SELECT * FROM media_clips WHERE session_id = ? ORDER BY start_offset_sec ASC, created_at ASC, rowid ASC'
+    )
+    .all(sessionId)
+    .map(hydrateMediaClip);
+}
+
+export function getMediaClipById(clipId) {
+  if (!clipId) return null;
+  const db = getDb();
+  return hydrateMediaClip(
+    db.prepare('SELECT * FROM media_clips WHERE id = ?').get(String(clipId))
+  );
+}
+
+export function getMediaClipCountsBySession() {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT session_id, COUNT(*) AS clip_count FROM media_clips GROUP BY session_id')
+    .all();
+  const map = new Map();
+  for (const r of rows) {
+    map.set(r.session_id, Number(r.clip_count || 0));
+  }
+  return map;
+}
+
+/* ========================= GRADEBOOK ADJUSTMENTS ========================= */
+
+export function createGradebookAdjustment({
+  id,
+  examId,
+  sessionId = null,
+  adjustmentType,
+  payload = {},
+  reason = '',
+  appliedBy = 'Faculty',
+  createdAt = new Date().toISOString(),
+}) {
+  const db = getDb();
+  const adjId = id || generateId('gba');
+  db.prepare(
+    `INSERT INTO gradebook_adjustments (
+      id, exam_id, session_id, adjustment_type, payload_json, reason, applied_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    adjId,
+    String(examId),
+    sessionId ? String(sessionId) : null,
+    String(adjustmentType),
+    JSON.stringify(payload || {}),
+    String(reason || ''),
+    String(appliedBy || 'Faculty'),
+    createdAt
+  );
+  return hydrateGradebookAdjustment(
+    db.prepare('SELECT * FROM gradebook_adjustments WHERE id = ?').get(adjId)
+  );
+}
+
+export function listGradebookAdjustments({ examId, sessionId, adjustmentType } = {}) {
+  const db = getDb();
+  const clauses = [];
+  const params = [];
+
+  if (examId) {
+    clauses.push('exam_id = ?');
+    params.push(String(examId));
+  }
+  if (sessionId) {
+    clauses.push('session_id = ?');
+    params.push(String(sessionId));
+  }
+  if (adjustmentType) {
+    clauses.push('adjustment_type = ?');
+    params.push(String(adjustmentType));
+  }
+
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(`SELECT * FROM gradebook_adjustments ${where} ORDER BY created_at ASC, rowid ASC`)
+    .all(...params)
+    .map(hydrateGradebookAdjustment);
+}
+
+export function deleteExamAdjustmentsByType(examId, adjustmentType) {
+  const db = getDb();
+  const res = db
+    .prepare('DELETE FROM gradebook_adjustments WHERE exam_id = ? AND adjustment_type = ?')
+    .run(String(examId), String(adjustmentType));
+  return Number(res?.changes || 0);
 }
 
 /* ========================= PSYCHOMETRICS ========================= */

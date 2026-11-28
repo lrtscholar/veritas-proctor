@@ -33,6 +33,8 @@ import {
   ShieldAlert,
   Shield,
   ArrowRightLeft,
+  Hand,
+  Video,
 } from 'lucide-react';
 import { RISK_CLASS_LABELS } from '@shared/constants.js';
 import TcnAttentionSparkline from './TcnAttentionSparkline.jsx';
@@ -89,6 +91,11 @@ export default function LiveTelemetryHud({
   onUploadYoloModel,
   yoloStatus = null,
   deterministicMetrics = null,
+  poseWarnings = [],
+  bodyVisibility = null,
+  recorderStatus = null,
+  recordingMode = 'flagged_clips_only',
+  onToggleRecordingMode,
 }) {
   const [redTeamOpen, setRedTeamOpen] = useState(false);
   const [lastTriggerMsg, setLastTriggerMsg] = useState('');
@@ -198,7 +205,45 @@ export default function LiveTelemetryHud({
       ? 'v3-pill v3-pill--warn mono'
       : 'v3-pill mono';
 
+  // v6.0 Upper-Body / Arms Pose Visibility & Video Recorder Status
+  const effectivePose = bodyVisibility || visionStats?.pose || null;
+  const effectivePoseWarnings =
+    Array.isArray(poseWarnings) && poseWarnings.length > 0
+      ? poseWarnings
+      : Array.isArray(effectivePose?.activeWarnings)
+      ? effectivePose.activeWarnings
+      : [];
+  const hasFormalPoseWarn = effectivePoseWarnings.some((w) => w.tier === 'warning');
+  const hasAnyPoseWarn = effectivePoseWarnings.length > 0;
+  const missingPartLabel = hasAnyPoseWarn
+    ? effectivePoseWarnings
+        .map((w) => String(w.part || w.code || 'upper_body').replace(/_/g, ' '))
+        .slice(0, 2)
+        .join(', ')
+    : '';
+  const bodyVisPct =
+    effectivePose?.bodyVisibilityScore != null
+      ? Math.round(Number(effectivePose.bodyVisibilityScore) * 100)
+      : 100;
+
+  const isFullRecMode = recordingMode === 'full_session_recording';
+  const uploadedClipsCount = Number(recorderStatus?.uploadedClipsCount ?? 0);
+  const isActivelyRecording = Boolean(recorderStatus?.recording);
+  const recorderPillLabel = isFullRecMode
+    ? `Full Rec · ${uploadedClipsCount} clip${uploadedClipsCount === 1 ? '' : 's'}`
+    : uploadedClipsCount > 0
+    ? `Clip Buffer · ${uploadedClipsCount} clip${uploadedClipsCount === 1 ? '' : 's'}`
+    : 'Clip Buffer';
+
   const modelBadges = [
+    {
+      id: 'pose33',
+      label: 'Pose-33',
+      active: Boolean(activeModels.poseLandmarker || effectivePose?.detected),
+      detail: effectivePose?.detected
+        ? `MediaPipe 33-Landmark Upper-Body & Arms Tracker (${bodyVisPct}% visible)`
+        : 'MediaPipe 33-Landmark Upper-Body Tracker Ready',
+    },
     {
       id: 'yolox',
       label: 'YOLOX-Nano',
@@ -641,6 +686,56 @@ export default function LiveTelemetryHud({
             {detBannedCount > 0 ? ` · ${detBannedCount} VIOLATION` : ''}
           </span>
 
+          {/* v6.0 Upper-Body & Arms Visibility Pill */}
+          <span
+            className={
+              hasFormalPoseWarn
+                ? 'badge badge--high mono'
+                : hasAnyPoseWarn
+                ? 'v3-pill v3-pill--warn mono'
+                : 'v3-pill v3-pill--clear mono'
+            }
+            role="status"
+            title={
+              hasAnyPoseWarn
+                ? effectivePoseWarnings[0]?.message || 'Body part out of camera view'
+                : `Upper-body & arms visibility: ${bodyVisPct}% (Pose-33 + HandLandmarker corroborated)`
+            }
+          >
+            <Hand size={11} />
+            {hasAnyPoseWarn ? `Out of Sight: ${missingPartLabel}` : 'Arms & Torso: Visible'}
+          </span>
+
+          {/* v6.0 Real Browser Video Recording Policy Pill & Mode Toggle */}
+          <button
+            type="button"
+            className={`rec-toggle-pill mono ${
+              isFullRecMode ? 'rec-toggle-pill--full' : ''
+            }`}
+            onClick={() => onToggleRecordingMode?.()}
+            aria-pressed={isFullRecMode}
+            title={
+              isFullRecMode
+                ? `Full Session Recording active (10s WebM review segments + incident clips). Click to switch to privacy-first Flagged Clips Buffer.`
+                : `Privacy-first Flagged Clips rolling 30s buffer active${
+                    recorderStatus?.bufferedSeconds ? ` (${recorderStatus.bufferedSeconds}s buffered)` : ''
+                  }. Click to switch to Full Session Recording.`
+            }
+          >
+            <span
+              className={`rec-dot ${
+                isActivelyRecording
+                  ? isFullRecMode
+                    ? 'rec-dot--full'
+                    : 'rec-dot--live'
+                  : ''
+              }`}
+              aria-hidden="true"
+            />
+            <Video size={11} />
+            <span>{recorderPillLabel}</span>
+          </button>
+
           {/* ExamSoft-Parity Offline Resilience Pill */}
           <span
             className={`badge mono ${isOfflineOrBuffered ? 'badge--elevated' : 'badge--clear'}`}
@@ -755,6 +850,16 @@ export default function LiveTelemetryHud({
               }
             >
               <ShieldAlert size={13} /> Simulate Banned Extension &amp; Cluely Process
+            </button>
+
+            <button
+              type="button"
+              className="btn btn--danger-outline btn--sm"
+              onClick={() =>
+                fireSim('arm_out_of_sight', 'Left Arm & Hand Out of Sight + Annotated Evidence Snapshot & Clip')
+              }
+            >
+              <Hand size={13} /> Simulate Arm Out-of-Sight + Evidence Snapshot &amp; Clip
             </button>
 
             <button

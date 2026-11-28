@@ -21,6 +21,8 @@ import {
   ScanFace,
   ShieldAlert,
   FileText,
+  Hand,
+  X,
 } from 'lucide-react';
 import {
   ACCOMMODATION_PRESETS,
@@ -36,6 +38,7 @@ import {
 } from '../engines/apiClient.js';
 import { OnnxDecisionEngine, TemporalRiskAggregator } from '../engines/onnxDecisionEngine.js';
 import { VisionProctoringEngine } from '../engines/visionEngine.js';
+import { ExamVideoRecorder, RECORDING_MODES } from '../engines/videoRecorder.js';
 import { AudioMonitorEngine } from '../engines/audioEngine.js';
 import { BrowserIntegrityGuard, evaluateAnswerLatency } from '../engines/browserGuard.js';
 import { DeterministicTelemetryCollector } from '../engines/telemetryCollector.js';
@@ -118,6 +121,90 @@ function createSyntheticPrimaryFrame(trustScore, riskLevel, label) {
   ctx.font = '11px monospace';
   ctx.fillText(new Date().toLocaleTimeString(), 22, 198);
   return canvas.toDataURL('image/jpeg', 0.65);
+}
+
+// Minimal valid WebM EBML header fallback for headless / camera-less Red-Team clip demos
+const FALLBACK_DEMO_WEBM_BASE64 =
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwH/////////FUmpZpkq17GDD0JATYCGQ2hyb21lV0GGQ2hyb21lFlSua7+uvdeBAXPFh7o5nyc1kHqDgQKGhkFfT1BVU2Oik09wdXNIZWFkAQIAAIC7AAAAAADhjbWERzuAAJ+BAmJkgSAfQ7Z1Af/////////ngQCjQZSBAACA';
+
+async function createDemoIncidentWebmBase64(label = 'LEFT ARM & HAND OUT OF SIGHT') {
+  if (
+    typeof document !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    typeof HTMLCanvasElement !== 'undefined'
+  ) {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 300;
+      const ctx = canvas.getContext('2d');
+      if (ctx && typeof canvas.captureStream === 'function') {
+        const stream = canvas.captureStream(10);
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+          ? 'video/webm;codecs=vp8'
+          : MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : '';
+        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        const chunks = [];
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        let frame = 0;
+        const drawFrame = () => {
+          ctx.fillStyle = '#111B2B';
+          ctx.fillRect(0, 0, 480, 300);
+          ctx.strokeStyle = '#B92B2B';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(10, 10, 460, 250);
+          ctx.fillStyle = '#F7F5F0';
+          ctx.font = '600 13px monospace';
+          ctx.fillText(`VERITASPROCTOR INCIDENT CLIP · ${label}`, 22, 38);
+          ctx.fillStyle = '#FCA5A5';
+          ctx.font = '600 12px monospace';
+          ctx.fillText('POSE-33 ALERT: LEFT ARM / WRIST OUT OF CAMERA VIEW', 22, 132);
+          ctx.fillStyle = '#CBD5E1';
+          ctx.font = '11px monospace';
+          ctx.fillText(`FRAME #${frame + 1} · ${new Date().toISOString()}`, 22, 162);
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(0, 270, 480, 30);
+          ctx.fillStyle = '#F8FAFC';
+          ctx.font = '600 10px monospace';
+          ctx.fillText(`VeritasProctor Evidence · Red-Team Incident Video`, 16, 289);
+          frame += 1;
+        };
+
+        drawFrame();
+        const intervalId = setInterval(drawFrame, 100);
+
+        const blob = await new Promise((resolve) => {
+          recorder.onstop = () => {
+            clearInterval(intervalId);
+            stream.getTracks().forEach((t) => t.stop());
+            resolve(new Blob(chunks, { type: recorder.mimeType || 'video/webm' }));
+          };
+          recorder.start();
+          setTimeout(() => {
+            if (recorder.state !== 'inactive') recorder.stop();
+          }, 850);
+        });
+
+        if (blob && blob.size > 0) {
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          const CHUNK = 0x8000;
+          const parts = [];
+          for (let i = 0; i < buf.length; i += CHUNK) {
+            parts.push(String.fromCharCode.apply(null, buf.subarray(i, Math.min(i + CHUNK, buf.length))));
+          }
+          return { dataBase64: btoa(parts.join('')), mimeType: blob.type || 'video/webm' };
+        }
+      }
+    } catch {
+      // Fall back cleanly below
+    }
+  }
+  return { dataBase64: FALLBACK_DEMO_WEBM_BASE64, mimeType: 'video/webm' };
 }
 
 function countQuestionWords(question) {
@@ -279,6 +366,7 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState({});
   const [flagged, setFlagged] = useState({});
+  const [eliminatedOptions, setEliminatedOptions] = useState({});
   const [remainingSec, setRemainingSec] = useState(3600);
   const [submitting, setSubmitting] = useState(false);
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
@@ -370,6 +458,21 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     suspiciousProcesses: [],
   });
 
+  // v6.0 Upper-Body / Arms Pose Coaching Warnings & Real Browser Video Recording State
+  const [poseWarnings, setPoseWarnings] = useState([]);
+  const [bodyVisibility, setBodyVisibility] = useState(null);
+  const [proctorBodyWarning, setProctorBodyWarning] = useState(null);
+  const [recordingMode, setRecordingMode] = useState(RECORDING_MODES.FLAGGED_CLIPS_ONLY);
+  const [recorderStatus, setRecorderStatus] = useState({
+    status: 'idle',
+    recording: false,
+    supported: typeof MediaRecorder !== 'undefined',
+    mode: RECORDING_MODES.FLAGGED_CLIPS_ONLY,
+    uploadedClipsCount: 0,
+    uploadedIncidentClipsCount: 0,
+    bufferedSeconds: 0,
+  });
+
   // Refs for persistent engines
   const videoRef = useRef(null);
   const breakVideoRef = useRef(null);
@@ -412,6 +515,24 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
   const spreadsheetSyncTimerRef = useRef(null);
   const pendingSpreadsheetPayloadRef = useRef(null);
   const lastSavedDwellTsRef = useRef(Date.now());
+  const videoRecorderRef = useRef(null);
+  const recordingModeRef = useRef(RECORDING_MODES.FLAGGED_CLIPS_ONLY);
+  const lastPoseWarningEmitTsRef = useRef(0);
+  const simPoseOverrideUntilRef = useRef(0);
+  const examStartWallMsRef = useRef(Date.now());
+
+  useEffect(() => {
+    recordingModeRef.current = recordingMode;
+  }, [recordingMode]);
+
+  useEffect(() => {
+    if (session?.startedAt || session?.started_at) {
+      const parsed = new Date(session.startedAt || session.started_at).getTime();
+      if (Number.isFinite(parsed) && parsed > 0) {
+        examStartWallMsRef.current = parsed;
+      }
+    }
+  }, [session?.startedAt, session?.started_at]);
 
   useEffect(() => {
     answersRef.current = answers;
@@ -825,31 +946,149 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     return res;
   }, []);
 
+  const computeSessionOffsetSec = useCallback(() => {
+    return Math.max(0, Number(((Date.now() - examStartWallMsRef.current) / 1000).toFixed(1)));
+  }, []);
+
+  // v6.0 Capture annotated real-time evidence snapshot (live video + AI overlays + forensic footer bar)
+  const captureForensicSnapshot = useCallback((alertLabel, visionOverride = null) => {
+    const vData = visionOverride || visionStatsRef.current || null;
+    const videoEl =
+      videoRef.current && mediaStreamRef.current && videoRef.current.readyState >= 2
+        ? videoRef.current
+        : null;
+    if (visionEngineRef.current?.captureAnnotatedSnapshot) {
+      return visionEngineRef.current.captureAnnotatedSnapshot(videoEl, vData, {
+        alertLabel: alertLabel || 'Integrity Evidence Snapshot',
+        maxWidth: 480,
+        quality: 0.72,
+      });
+    }
+    const decision = onnxResultRef.current;
+    return createSyntheticPrimaryFrame(
+      decision?.trustScore ?? 65,
+      decision?.riskLevel ?? 'ELEVATED',
+      alertLabel || 'Integrity Evidence Snapshot'
+    );
+  }, []);
+
   // Helper to log & broadcast telemetry event through ExamSoft-Parity OfflineSyncQueue
+  // v6.0: Automatically attaches annotated real-time snapshots & triggers incident video clip on medium/high/critical alerts
   const recordAndEmitEvent = useCallback(
-    async ({ source, eventType, severity = 'medium', confidence = 0.85, description, metadata = {}, snapshotData = null, decision = null }) => {
-      if (!session?.id) return;
+    async ({
+      source,
+      eventType,
+      severity = 'medium',
+      confidence = 0.85,
+      description,
+      metadata = {},
+      snapshotData = null,
+      decision = null,
+      visionOverride = null,
+      skipIncidentClip = false,
+    }) => {
+      if (!session?.id) return null;
       const latestDecision = decision || onnxResultRef.current;
+      const normalizedSev = String(severity || 'medium').toLowerCase();
+      const isQuestionable =
+        normalizedSev === 'medium' || normalizedSev === 'high' || normalizedSev === 'critical';
+
+      let effectiveSnapshot = snapshotData;
+      if (!effectiveSnapshot && isQuestionable) {
+        effectiveSnapshot = captureForensicSnapshot(
+          `${String(eventType || 'ALERT').replace(/_/g, ' ').toUpperCase()}`,
+          visionOverride
+        );
+      }
+
       const payload = {
         source,
         eventType,
-        severity,
+        severity: normalizedSev,
         confidence,
         description,
         metadata,
-        snapshotData,
+        snapshotData: effectiveSnapshot,
         trustScore: latestDecision?.trustScore,
         riskLevel: latestDecision?.riskLevel,
         riskBreakdown: latestDecision?.probabilities,
       };
+
+      let createdEventId = null;
       try {
-        await offlineSyncQueue.sendOrEnqueueEvent(session.id, payload, api);
+        const sendRes = await offlineSyncQueue.sendOrEnqueueEvent(session.id, payload, api);
+        createdEventId = sendRes?.response?.event?.id || null;
       } catch {
         socketRef.current?.send('telemetry_alert', payload);
       }
+
+      if (
+        isQuestionable &&
+        !skipIncidentClip &&
+        videoRecorderRef.current &&
+        videoRecorderRef.current.getStatus?.().recording
+      ) {
+        videoRecorderRef.current
+          .triggerIncidentClip({
+            eventId: createdEventId,
+            reason: description || `Flagged integrity event: ${eventType}`,
+            severity: normalizedSev,
+            startOffsetSec: computeSessionOffsetSec(),
+          })
+          .catch(() => {});
+      }
+
+      return createdEventId;
     },
-    [session?.id]
+    [session?.id, captureForensicSnapshot, computeSessionOffsetSec]
   );
+
+  // v6.0 Real Browser Video Recording Lifecycle (ExamVideoRecorder)
+  useEffect(() => {
+    if (session?.status !== 'in_progress' || !session?.id || !mediaStream) {
+      if (videoRecorderRef.current) {
+        const prevRec = videoRecorderRef.current;
+        videoRecorderRef.current = null;
+        prevRec.flushAndStop?.().catch(() => {});
+      }
+      return;
+    }
+
+    const recorder = new ExamVideoRecorder({ mode: recordingModeRef.current });
+    videoRecorderRef.current = recorder;
+    recorder.start(mediaStream, {
+      sessionId: session.id,
+      mode: recordingModeRef.current,
+      apiClient: api,
+      onStatusChange: (st) => setRecorderStatus(st),
+      onClipUploaded: () => setRecorderStatus(recorder.getStatus()),
+      onError: () => setRecorderStatus(recorder.getStatus()),
+    });
+
+    return () => {
+      if (videoRecorderRef.current === recorder) {
+        videoRecorderRef.current = null;
+      }
+      recorder.flushAndStop?.().catch(() => {});
+    };
+  }, [session?.id, session?.status, mediaStream]);
+
+  const handleToggleRecordingMode = useCallback(() => {
+    setRecordingMode((prev) => {
+      const next =
+        prev === RECORDING_MODES.FULL_SESSION_RECORDING
+          ? RECORDING_MODES.FLAGGED_CLIPS_ONLY
+          : RECORDING_MODES.FULL_SESSION_RECORDING;
+      recordingModeRef.current = next;
+      if (videoRecorderRef.current?.setMode) {
+        videoRecorderRef.current.setMode(next);
+        setRecorderStatus(videoRecorderRef.current.getStatus());
+      } else {
+        setRecorderStatus((st) => ({ ...st, mode: next }));
+      }
+      return next;
+    });
+  }, []);
 
   // WebRTC Callee Cleanup & Teardown Helper (never stops primary exam mediaStream!)
   const cleanupWebrtcPeer = useCallback(() => {
@@ -1162,6 +1401,17 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
       }
     });
 
+    // v6.0 Live Proctor Body-Visibility Warning (e.g., "Warn: Keep Arms Visible")
+    ws.on('body_part_warning', (payload) => {
+      setProctorBodyWarning({
+        message:
+          payload?.message ||
+          'Your arms or hands moved out of camera view. Please keep both hands visibly on your workspace.',
+        proctorName: payload?.proctorName || 'Southern College Proctor',
+        timestamp: new Date().toISOString(),
+      });
+    });
+
     // WebRTC Live Pop-In Signaling (Callee: Student Exam Room)
     ws.on('webrtc_call_request', (payload) => {
       const cid = payload?.callId || `call-${Date.now()}`;
@@ -1398,6 +1648,49 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
               if (vRes?.gaze && browserGuardRef.current?.recordGazeSample) {
                 browserGuardRef.current.recordGazeSample(vRes.gaze);
               }
+
+              // v6.0 Track Upper-Body / Arms Coaching & Formal Warnings (MediaPipe Pose-33)
+              const poseData = vRes?.pose || null;
+              if (poseData && Date.now() > simPoseOverrideUntilRef.current) {
+                const activePoseWarns = Array.isArray(poseData.activeWarnings)
+                  ? poseData.activeWarnings
+                  : [];
+                setBodyVisibility(poseData);
+                setPoseWarnings(activePoseWarns);
+
+                const formalWarns = activePoseWarns.filter((w) => w.tier === 'warning');
+                if (
+                  formalWarns.length > 0 &&
+                  Date.now() - lastPoseWarningEmitTsRef.current >= 10000
+                ) {
+                  lastPoseWarningEmitTsRef.current = Date.now();
+                  const primaryWarn = formalWarns[0];
+                  const poseSnap = captureForensicSnapshot(
+                    `BODY OUT OF SIGHT: ${String(primaryWarn.part || 'UPPER BODY')
+                      .replace(/_/g, ' ')
+                      .toUpperCase()}`,
+                    vRes
+                  );
+                  recordAndEmitEvent({
+                    source: 'primary_cam',
+                    eventType: 'body_part_out_of_sight',
+                    severity: 'high',
+                    confidence: 0.91,
+                    description: primaryWarn.message,
+                    metadata: {
+                      code: primaryWarn.code,
+                      part: primaryWarn.part,
+                      tier: primaryWarn.tier,
+                      missingMs: primaryWarn.missingMs,
+                      missingParts: poseData.missingParts || [],
+                      bodyVisibilityScore: poseData.bodyVisibilityScore,
+                      shoulderTiltDeg: poseData.shoulderTiltDeg,
+                    },
+                    snapshotData: poseSnap,
+                    decision: onnxResultRef.current,
+                  }).catch(() => {});
+                }
+              }
             }
           } catch {
             // ignore transient frame error
@@ -1539,10 +1832,10 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         // Auto-emit ONNX decision alert if trust drops into HIGH/CRITICAL (debounced 15s)
         if (decision && decision.trustScore < 62 && Date.now() - lastAlertTsRef.current > 15000) {
           lastAlertTsRef.current = Date.now();
-          let snap = null;
-          if (videoRef.current && liveStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.captureThumbnail) {
-            snap = visionEngineRef.current.captureThumbnail(videoRef.current, 360, 0.72);
-          }
+          const snap = captureForensicSnapshot(
+            `${String(decision.dominantRisk || 'ONNX ALERT').replace(/_/g, ' ').toUpperCase()} (TRUST ${decision.trustScore})`,
+            vRes
+          );
           await recordAndEmitEvent({
             source: 'onnx_decision',
             eventType: decision.dominantRisk || 'onnx_risk_threshold',
@@ -2124,6 +2417,22 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     setFlagged((prev) => ({ ...prev, [currentQuestion.id]: !prev[currentQuestion.id] }));
   };
 
+  // v6.0 ExamSoft-Loved Answer Choice Strikethrough Toggle (never selects the choice)
+  const toggleEliminateOption = (e, questionId, canonicalIdx) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!questionId) return;
+    setEliminatedOptions((prev) => {
+      const qMap = { ...(prev[questionId] || {}) };
+      if (qMap[canonicalIdx]) {
+        delete qMap[canonicalIdx];
+      } else {
+        qMap[canonicalIdx] = true;
+      }
+      return { ...prev, [questionId]: qMap };
+    });
+  };
+
   // ExamSoft-Parity Offline Failover Demo Trigger
   const handleSimulateOfflineDrop = async (durationMs = 6000) => {
     offlineSyncQueue.simulateOfflineDrop(durationMs);
@@ -2231,6 +2540,15 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         description:
           'Red-Team Eval (v4.0): Companion cryptographic attestation detected prohibited AI extension (ChatGPT Sidebar) and stealth OS overlay process (Cluely) across 2 active displays.',
       },
+      arm_out_of_sight: {
+        scenario: 'gaze_notes',
+        source: 'primary_cam',
+        eventType: 'body_part_out_of_sight',
+        severity: 'high',
+        confidence: 0.93,
+        description:
+          'Left arm and hand are no longer visible — please keep both arms and wrists inside the camera view.',
+      },
     };
 
     const cfg = scenarioMap[triggerType];
@@ -2316,7 +2634,7 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         extensionConnected: true,
         extensionVersion: '4.0.0',
         desktopAgentConnected: true,
-        desktopAgentVersion: '4.0.0',
+        desktopAgentVersion: '6.0.0',
         openTabCount: 3,
         openWindowCount: 2,
         displayCount: 2,
@@ -2334,6 +2652,50 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
 
     let simulatedVision = visionStatsRef.current;
     let simulatedAudio = audioStatsRef.current;
+
+    if (triggerType === 'arm_out_of_sight') {
+      const simPose = {
+        detected: true,
+        landmarks: null,
+        visibilityMap: {
+          head_face: { visible: true, visibility: 0.96, inFrame: true, missingMs: 0, tier: 'ok' },
+          left_shoulder: { visible: true, visibility: 0.91, inFrame: true, missingMs: 0, tier: 'ok' },
+          right_shoulder: { visible: true, visibility: 0.93, inFrame: true, missingMs: 0, tier: 'ok' },
+          left_arm_elbow: { visible: false, visibility: 0.14, inFrame: false, missingMs: 6800, tier: 'warning' },
+          left_hand_wrist: { visible: false, visibility: 0.08, inFrame: false, missingMs: 6800, tier: 'warning' },
+          right_arm_elbow: { visible: true, visibility: 0.89, inFrame: true, missingMs: 0, tier: 'ok' },
+          right_hand_wrist: { visible: true, visibility: 0.87, inFrame: true, missingMs: 0, tier: 'ok' },
+        },
+        missingParts: ['left_arm_elbow', 'left_hand_wrist'],
+        activeWarnings: [
+          {
+            code: 'left_arm_hand_missing',
+            part: 'left_arm_hand',
+            tier: 'warning',
+            message:
+              'Left arm and hand are no longer visible — please keep both arms and wrists inside the camera view.',
+            missingMs: 6800,
+          },
+        ],
+        postureAnomaly: false,
+        bodyVisibilityScore: 0.74,
+        shoulderTiltDeg: 5.4,
+      };
+      simPoseOverrideUntilRef.current = Date.now() + 14000;
+      setBodyVisibility(simPose);
+      setPoseWarnings(simPose.activeWarnings);
+      simulatedVision = {
+        ...(visionStatsRef.current || {
+          faceCount: 1,
+          headPose: { yaw: 4, pitch: -8, roll: 1 },
+          gaze: { x: 0.1, y: 0.15, direction: 'down', lookingAway: false },
+          hands: { count: 1 },
+          objects: [],
+        }),
+        pose: simPose,
+      };
+      setVisionStats(simulatedVision);
+    }
 
     if (triggerType === 'companion_tilted') {
       setCompanionTilt(42);
@@ -2372,18 +2734,14 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
     const decision = await runOnnxEvaluation();
     emitTcnAttentionUpdate(decision, simulatedVision, simulatedAudio);
 
-    let snap = null;
-    if (videoRef.current && mediaStream && videoRef.current.readyState >= 2 && visionEngineRef.current?.captureThumbnail) {
-      snap = visionEngineRef.current.captureThumbnail(videoRef.current, 360, 0.72);
-    } else {
-      snap = createSyntheticPrimaryFrame(
-        decision?.trustScore ?? 42,
-        decision?.riskLevel ?? 'HIGH',
-        cfg.eventType.toUpperCase()
-      );
-    }
+    const snapLabel =
+      triggerType === 'arm_out_of_sight'
+        ? 'LEFT ARM & HAND OUT OF SIGHT (6.8s)'
+        : `${String(cfg.eventType || triggerType).replace(/_/g, ' ').toUpperCase()}`;
+    const snap = captureForensicSnapshot(snapLabel, simulatedVision);
 
-    await recordAndEmitEvent({
+    const hasActiveRecorder = Boolean(videoRecorderRef.current?.getStatus?.().recording);
+    const createdEventId = await recordAndEmitEvent({
       source: cfg.source,
       eventType: cfg.eventType,
       severity: cfg.severity,
@@ -2392,12 +2750,48 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
       metadata: {
         simulated: true,
         triggerType,
+        ...(triggerType === 'arm_out_of_sight'
+          ? {
+              code: 'left_arm_hand_missing',
+              part: 'left_arm_hand',
+              tier: 'warning',
+              missingParts: ['left_arm_elbow', 'left_hand_wrist'],
+              missingMs: 6800,
+              bodyVisibilityScore: 0.74,
+            }
+          : {}),
         cheatBenchState: decision?.cheatBenchState,
         peakSecondOffset: decision?.peakSecondOffset,
       },
       snapshotData: snap,
       decision,
+      visionOverride: simulatedVision,
     });
+
+    // If running arm_out_of_sight without a live MediaRecorder camera stream, upload a real demo incident WebM clip
+    if (triggerType === 'arm_out_of_sight' && !hasActiveRecorder && session?.id) {
+      try {
+        const { dataBase64, mimeType } = await createDemoIncidentWebmBase64('ARM OUT OF SIGHT');
+        await api.post(`/api/sessions/${encodeURIComponent(session.id)}/media/chunks`, {
+          clipType: 'incident_clip',
+          source: 'primary_cam',
+          mimeType,
+          dataBase64,
+          durationSec: 5,
+          startOffsetSec: computeSessionOffsetSec(),
+          eventId: createdEventId,
+          reason:
+            'Red-Team Eval: Left arm and hand moved out of camera view (6.8s) — annotated evidence snapshot & incident clip uploaded.',
+        });
+        setRecorderStatus((prev) => ({
+          ...prev,
+          uploadedClipsCount: Number(prev.uploadedClipsCount || 0) + 1,
+          uploadedIncidentClipsCount: Number(prev.uploadedIncidentClipsCount || 0) + 1,
+        }));
+      } catch {
+        // non-fatal
+      }
+    }
 
     socketRef.current?.send('primary_frame', {
       thumbnailDataUrl: snap,
@@ -2451,6 +2845,13 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
       telemetryCollectorRef.current?.stop?.();
       if (finalTelemetrySnap) {
         await syncTelemetrySummary(finalTelemetrySnap).catch(() => {});
+      }
+
+      // v6.0 Flush & stop ExamVideoRecorder cleanly BEFORE releasing camera/mic tracks
+      if (videoRecorderRef.current?.flushAndStop) {
+        const rec = videoRecorderRef.current;
+        videoRecorderRef.current = null;
+        await rec.flushAndStop().catch(() => {});
       }
 
       // Flush any debounced spreadsheet edits & drain locally buffered offline answers/events prior to final grading
@@ -3222,6 +3623,11 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         onUploadYoloModel={handleUploadYoloModel}
         yoloStatus={yoloStatus}
         deterministicMetrics={deterministicMetrics}
+        poseWarnings={poseWarnings}
+        bodyVisibility={bodyVisibility}
+        recorderStatus={recorderStatus}
+        recordingMode={recordingMode}
+        onToggleRecordingMode={handleToggleRecordingMode}
       />
 
       {error && (
@@ -3233,90 +3639,220 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
 
       {/* Main Split Workspace: Case Question Canvas + Navigator Palette */}
       <div className="exam-workspace">
-        {currentQuestion ? (
-          <article className="question-card" aria-label={`Question ${currentIdx + 1}`}>
-            <div className="question-header">
-              <div className="row-wrap">
-                <span className="badge badge--navy mono">
-                  QUESTION {currentIdx + 1} OF {questions.length}
-                </span>
-                {currentQuestion.type === 'spreadsheet' && (
-                  <span className="badge badge--navy mono">FINANCIAL MODEL</span>
-                )}
-                {currentQuestion.type === 'essay' && (
-                  <span className="badge badge--gold mono">EXECUTIVE MEMO</span>
-                )}
-                {currentQuestion.topic && (
-                  <span className="badge badge--gold">{currentQuestion.topic}</span>
-                )}
-                {currentQuestion.maxPoints != null && (
-                  <span className="text-xs text-muted mono">
-                    {currentQuestion.maxPoints} pts
-                  </span>
-                )}
-                {currentQuestion.difficulty && (
-                  <span className="text-xs text-muted mono">
-                    Level: {currentQuestion.difficulty}
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className={`btn btn--sm ${flagged[currentQuestion.id] ? 'btn--gold' : 'btn--secondary'}`}
-                onClick={toggleFlagQuestion}
-                aria-pressed={Boolean(flagged[currentQuestion.id])}
+        <div className="exam-question-col stack-md">
+          {/* v6.0 Real-Time Upper-Body / Arms Coaching & Warning Banner (Right Above Question Card) */}
+          {(poseWarnings.length > 0 || proctorBodyWarning) && (() => {
+            const topPoseWarn = poseWarnings[0] || null;
+            const isFormalTier = Boolean(
+              proctorBodyWarning || poseWarnings.some((w) => w.tier === 'warning')
+            );
+            const bannerMsg =
+              proctorBodyWarning?.message ||
+              topPoseWarn?.message ||
+              'Please keep your upper body, arms, and hands visible inside the camera view.';
+            const visScorePct =
+              bodyVisibility?.bodyVisibilityScore != null
+                ? Math.round(Number(bodyVisibility.bodyVisibilityScore) * 100)
+                : null;
+            return (
+              <div
+                className={`body-warning-banner ${
+                  isFormalTier
+                    ? 'body-warning-banner--warning'
+                    : 'body-warning-banner--coaching'
+                }`}
+                role={isFormalTier ? 'alert' : 'status'}
+                aria-live="polite"
               >
-                <Flag size={14} />
-                <span>{flagged[currentQuestion.id] ? 'Flagged for Review' : 'Flag for Review'}</span>
-              </button>
-            </div>
-
-            {/* Watermarked MBA Case Stem — Zero-width steganographic watermark preserved verbatim */}
-            <div className="question-stem">
-              {currentQuestion.stem || currentQuestion.prompt || currentQuestion.text}
-            </div>
-
-            {/* Question Input Surface: Spreadsheet Model | Executive Memo Essay | Shuffled MCQ */}
-            {currentQuestion.type === 'spreadsheet' ? (
-              <SpreadsheetQuestion
-                question={currentQuestion}
-                value={answers[currentQuestion.id]}
-                disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
-                onChange={(payload) => handleSpreadsheetChange(currentQuestion, payload)}
-              />
-            ) : currentQuestion.type === 'essay' ? (
-              <EssayQuestion
-                question={currentQuestion}
-                value={answers[currentQuestion.id]}
-                disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
-                onChange={(payload) => handleEssayChange(currentQuestion, payload)}
-              />
-            ) : (
-              /* Multiple-Choice Options (Deterministic Per-Session Shuffled Order -> Canonical Grading Index) */
-              <div className="option-list" role="radiogroup" aria-label="Answer choices">
-                {currentDisplayOptions.map((opt) => {
-                  const savedVal = answers[currentQuestion.id];
-                  const selected =
-                    savedVal !== undefined &&
-                    savedVal !== null &&
-                    Number(savedVal) === Number(opt.canonicalIndex);
-                  return (
-                    <button
-                      key={`${currentQuestion.id}-${opt.displayIndex}-${opt.canonicalIndex}`}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`option-row ${selected ? 'option-row--selected' : ''}`}
-                      onClick={() => handleSelectOption(opt.canonicalIndex, opt.displayIndex)}
+                <div className="row" style={{ gap: '12px', alignItems: 'flex-start', flex: 1 }}>
+                  <Hand
+                    size={19}
+                    color={isFormalTier ? 'var(--status-high)' : 'var(--status-elevated)'}
+                    style={{ flexShrink: 0, marginTop: '2px' }}
+                  />
+                  <div className="stack-sm" style={{ gap: '4px' }}>
+                    <div className="row-wrap" style={{ gap: '8px' }}>
+                      <strong
+                        className="text-sm"
+                        style={{ color: isFormalTier ? '#7c1c1c' : '#794709' }}
+                      >
+                        {proctorBodyWarning
+                          ? `Live Proctor Framing Notice (${proctorBodyWarning.proctorName})`
+                          : isFormalTier
+                          ? 'Camera Framing Warning — Upper Body / Arms Out of Sight'
+                          : 'Camera Framing Guidance — Keep Arms & Hands Visible'}
+                      </strong>
+                      {topPoseWarn?.missingMs > 0 && (
+                        <span
+                          className={`badge mono ${
+                            isFormalTier ? 'badge--high' : 'badge--elevated'
+                          }`}
+                        >
+                          {(topPoseWarn.missingMs / 1000).toFixed(1)}s out of view
+                        </span>
+                      )}
+                      {visScorePct != null && (
+                        <span className="v3-pill mono">Body Visibility: {visScorePct}%</span>
+                      )}
+                    </div>
+                    <p
+                      className="text-sm"
+                      style={{
+                        color: isFormalTier ? '#7c1c1c' : '#6c410c',
+                        lineHeight: 1.5,
+                      }}
                     >
-                      <span className="option-letter">{OPTION_LETTERS[opt.displayIndex] || opt.displayIndex + 1}</span>
-                      <span style={{ lineHeight: 1.5 }}>{opt.text}</span>
-                    </button>
-                  );
-                })}
+                      {bannerMsg}
+                    </p>
+                    {poseWarnings.length > 1 && (
+                      <div className="text-xs" style={{ color: isFormalTier ? '#8e1b1b' : '#794709' }}>
+                        Additional notice: {poseWarnings.slice(1).map((w) => w.message).join(' ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {(proctorBodyWarning || Date.now() < simPoseOverrideUntilRef.current) && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => {
+                      setProctorBodyWarning(null);
+                      if (Date.now() < simPoseOverrideUntilRef.current) {
+                        simPoseOverrideUntilRef.current = 0;
+                        setPoseWarnings([]);
+                      }
+                    }}
+                  >
+                    <X size={13} /> Acknowledge
+                  </button>
+                )}
               </div>
-            )}
+            );
+          })()}
+
+          {currentQuestion ? (
+            <article className="question-card" aria-label={`Question ${currentIdx + 1}`}>
+              <div className="question-header">
+                <div className="row-wrap">
+                  <span className="badge badge--navy mono">
+                    QUESTION {currentIdx + 1} OF {questions.length}
+                  </span>
+                  {currentQuestion.type === 'spreadsheet' && (
+                    <span className="badge badge--navy mono">FINANCIAL MODEL</span>
+                  )}
+                  {currentQuestion.type === 'essay' && (
+                    <span className="badge badge--gold mono">EXECUTIVE MEMO</span>
+                  )}
+                  {currentQuestion.topic && (
+                    <span className="badge badge--gold">{currentQuestion.topic}</span>
+                  )}
+                  {currentQuestion.maxPoints != null && (
+                    <span className="text-xs text-muted mono">
+                      {currentQuestion.maxPoints} pts
+                    </span>
+                  )}
+                  {currentQuestion.difficulty && (
+                    <span className="text-xs text-muted mono">
+                      Level: {currentQuestion.difficulty}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  className={`btn btn--sm ${flagged[currentQuestion.id] ? 'btn--gold' : 'btn--secondary'}`}
+                  onClick={toggleFlagQuestion}
+                  aria-pressed={Boolean(flagged[currentQuestion.id])}
+                >
+                  <Flag size={14} />
+                  <span>{flagged[currentQuestion.id] ? 'Flagged for Review' : 'Flag for Review'}</span>
+                </button>
+              </div>
+
+              {/* Watermarked MBA Case Stem — Zero-width steganographic watermark preserved verbatim */}
+              <div className="question-stem">
+                {currentQuestion.stem || currentQuestion.prompt || currentQuestion.text}
+              </div>
+
+              {/* Question Input Surface: Spreadsheet Model | Executive Memo Essay | Shuffled MCQ */}
+              {currentQuestion.type === 'spreadsheet' ? (
+                <SpreadsheetQuestion
+                  question={currentQuestion}
+                  value={answers[currentQuestion.id]}
+                  disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
+                  onChange={(payload) => handleSpreadsheetChange(currentQuestion, payload)}
+                />
+              ) : currentQuestion.type === 'essay' ? (
+                <EssayQuestion
+                  question={currentQuestion}
+                  value={answers[currentQuestion.id]}
+                  disabled={session?.status !== 'in_progress' || Boolean(leaseConflict)}
+                  onChange={(payload) => handleEssayChange(currentQuestion, payload)}
+                />
+              ) : (
+                /* Multiple-Choice Options (Deterministic Per-Session Shuffled Order + ExamSoft Answer Strikethrough) */
+                <div className="option-list" role="radiogroup" aria-label="Answer choices">
+                  {currentDisplayOptions.map((opt) => {
+                    const savedVal = answers[currentQuestion.id];
+                    const selected =
+                      savedVal !== undefined &&
+                      savedVal !== null &&
+                      Number(savedVal) === Number(opt.canonicalIndex);
+                    const isEliminated = Boolean(
+                      eliminatedOptions[currentQuestion.id]?.[opt.canonicalIndex]
+                    );
+                    const optLetter = OPTION_LETTERS[opt.displayIndex] || opt.displayIndex + 1;
+                    return (
+                      <div
+                        key={`${currentQuestion.id}-${opt.displayIndex}-${opt.canonicalIndex}`}
+                        className={`option-row-wrap ${selected ? 'option-row--selected' : ''} ${
+                          isEliminated ? 'option-row--eliminated' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          className="option-row-main"
+                          onClick={() => handleSelectOption(opt.canonicalIndex, opt.displayIndex)}
+                        >
+                          <span className="option-letter">{optLetter}</span>
+                          <span className="option-text" style={{ lineHeight: 1.5 }}>
+                            {opt.text}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`option-strike-btn ${
+                            isEliminated ? 'option-strike-btn--active' : ''
+                          }`}
+                          aria-pressed={isEliminated}
+                          aria-label={
+                            isEliminated
+                              ? `Restore choice ${optLetter}`
+                              : `Strike through choice ${optLetter}`
+                          }
+                          title={
+                            isEliminated
+                              ? 'Restore eliminated answer choice'
+                              : 'Strike through answer choice'
+                          }
+                          onClick={(e) =>
+                            toggleEliminateOption(e, currentQuestion.id, opt.canonicalIndex)
+                          }
+                        >
+                          <span className="option-strike-glyph" aria-hidden="true">
+                            S
+                          </span>
+                          <span className="option-strike-label">
+                            {isEliminated ? 'Undo' : 'Strike'}
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
             <div className="question-nav-footer">
               <button
@@ -3385,6 +3921,7 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         ) : (
           <div className="surface-panel">No questions loaded for this examination.</div>
         )}
+        </div>
 
         {/* Right Sidebar: Question Palette & Progress */}
         <aside className="surface-panel surface-panel--compact stack-md" aria-label="Question Navigator">

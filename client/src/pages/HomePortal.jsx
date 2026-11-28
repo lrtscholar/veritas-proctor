@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Package,
   Download,
+  GraduationCap,
 } from 'lucide-react';
 import {
   INSTITUTION,
@@ -138,6 +139,13 @@ export default function HomePortal({ currentUser, onSelectUser, navigate }) {
             onClick={() => navigate('/companion')}
           >
             <Smartphone size={15} /> Pair Smartphone Camera
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={() => navigate('/gradebook')}
+          >
+            <GraduationCap size={15} /> MBA Gradebook
           </button>
           <button
             type="button"
@@ -366,6 +374,21 @@ export default function HomePortal({ currentUser, onSelectUser, navigate }) {
             </div>
             <button type="button" className="btn btn--secondary" onClick={() => navigate('/proctor')}>
               Open Proctor Command <ArrowRight size={14} />
+            </button>
+          </div>
+
+          <div className="pathway-card">
+            <div className="stack-sm">
+              <div className="row" style={{ gap: '8px', color: 'var(--ink-primary)' }}>
+                <GraduationCap size={18} />
+                <h3>MBA Institutional Gradebook</h3>
+              </div>
+              <p className="text-sm text-muted">
+                Inspect cohort MBA GPA, apply exam curves or per-question regrades, resolve academic integrity holds, and export Canvas/Blackboard CSV or LTI AGS 2.0 passback batches.
+              </p>
+            </div>
+            <button type="button" className="btn btn--secondary" onClick={() => navigate('/gradebook')}>
+              Open MBA Gradebook <ArrowRight size={14} />
             </button>
           </div>
 

@@ -1,35 +1,37 @@
 /**
- * VeritasProctor v5.0 — Real Headless Chrome End-to-End Browser Verification Suite
+ * VeritasProctor v6.0 — Real Headless Chrome End-to-End Browser Verification Suite
  * ================================================================================
  * Launches REAL `/usr/bin/google-chrome` via `playwright-core` against our live
  * production Express + WebSocket server serving the built Vite SPA (`client/dist`)
  * backed by an isolated temporary SQLite database.
  *
  * Covers:
- *   1. Zero uncaught `pageerror`s across `/`, `/exam/:id`, `/companion/:code`, `/proctor`, `/admin`
+ *   1. Zero uncaught `pageerror`s across ALL 6 routes (`/`, `/exam/:id`, `/companion/:code`, `/proctor`, `/gradebook`, `/admin`)
  *   2. Real browser ONNX Runtime Web Worker + WASM loading & inference of `/models/integrity_temporal_tcn.onnx`
  *   3. Full Student Onboarding (Marcus Chen, ADA neurodivergent_gaze) + Real Dual-Tab Companion Pairing
- *   4. Active Exam Room: shuffled MCQ answers, ForensicWatermarkOverlay canvas, LiveTelemetryHud v4.0
- *      deterministic telemetry (`Window Active`, `On-Screen`, `Cursor Exits`, agent chip), REAL F5
- *      `page.reload()` crash recovery preserving answers & server clock, ADA Supervised Break + Re-Verify
- *      Identity, Red-Team HUD triggers (`phone_detected`, `behavioral_flip`, `banned_agent_process`) syncing
- *      `POST /api/sessions/:id/telemetry-summary`, Final Submission + Tier 3 Adjudication, and Student Appeal
+ *   4. Active Exam Room (v4.0 + v6.0): MCQ Answer Choice Strikethrough (without selection), `Pose-33` badge,
+ *      shuffled MCQ answers, ForensicWatermarkOverlay canvas, LiveTelemetryHud deterministic telemetry,
+ *      REAL F5 `page.reload()` crash recovery, ADA Supervised Break + Re-Verify Identity, Red-Team HUD triggers
+ *      (`phone_detected`, `behavioral_flip`, `banned_agent_process`, AND v6.0 `Simulate Arm Out-of-Sight + Evidence
+ *      Snapshot & Clip` uploading both an annotated snapshot AND real WebM incident video clip), Final Submission
+ *      + Tier 3 Adjudication, and Student Appeal
  *   5. Proctor Command Center (`/proctor`): Forensic Inspector for Marcus + `elena-640-demo`,
  *      24-Cell Spatial Eye-Focus Heatmap + 4 off-screen perimeter indicators, Cohort Z-Score strip,
- *      Per-Question Micro-Timeline table (Impossible WPM & Post-Leave Flip badges), Deterministic Findings,
- *      SHA-256 Hash Chain Verified badge, Student Due-Process Appeal display, and MBA 640 Psychometrics
- *   6. Admin Console (`/admin`): 9-model Edge AI Registry + Zero AGPL-3.0 Verified, Live SEB Crypto
- *      Verifier (valid & tampered rejection), LTI 1.3 RS256 OIDC->JWT Launch + AGS 2.0, Dual-Layer
- *      Visual Micro-Dot + Text Watermark Forensics Decoders, AND v4.0 Downloadable Add-Ons tab
- *      (Browser Guard MV3 Extension + Sentinel Desktop Kiosk Agent cards, live `.zip` links, and
- *      interactive Cryptographic Agent Attestation valid + HTTP 401 tampered rejection)
- *   7. v5.0 MBA 690 Executive Capstone Multi-Format Flow in Chrome: 3-Year DCF Excel formulas
- *      (`=B1*0.25`, `=B2-B3`, `=SUM(B4:D4)` -> live `$59.25M`), Executive Board Memo paste-blocking
- *      & authorship telemetry, and mixed auto-graded + pending Faculty Rubric receipt
- *   8. v5.0 Proctor Faculty Rubric Grader (`/proctor`) on `priya-690-demo`: 7/7 DCF target checks
- *      (`PASS`), Essay Authorship Forensics, interactive rubric sliders/inputs & Save Rubric Grade
- *   9. v5.0 Admin Multi-Provider VLM/LLM Console (`/admin`): AI Adjudicator (VLM/LLM) tab, dry-run
- *      connection test, switching across all 5 providers, saving & restoring `local_expert_engine`
+ *      Per-Question Micro-Timeline table, Deterministic Findings, SHA-256 Hash Chain Verified badge,
+ *      Student Due-Process Appeal display, and MBA 640 Psychometrics
+ *   6. Admin Console (`/admin`): 10-model Edge AI Registry (including `pose_landmarker_lite.task`) + Zero AGPL-3.0,
+ *      Live SEB Crypto Verifier, LTI 1.3 RS256 OIDC->JWT Launch + AGS 2.0, Dual-Layer Watermark Forensics Decoders,
+ *      AND Downloadable Add-Ons tab (Browser Guard MV3 Extension + Sentinel Secure Browser v6.0 & Attestation)
+ *   7. v5.0 MBA 690 Executive Capstone Multi-Format Flow in Chrome: 3-Year DCF Excel formulas (`$59.25M`),
+ *      Executive Board Memo paste-blocking & authorship telemetry, and mixed auto-graded + pending Faculty Rubric
+ *   8. v5.0 Proctor Faculty Rubric Grader (`/proctor`) on `priya-690-demo`
+ *   9. v5.0 Admin Multi-Provider VLM/LLM Console (`/admin`)
+ *  10. v6.0 Proctor Command Center (`/proctor`): Live Fleet Real-Time Questionable Evidence Snapshot Feed +
+ *      "Warn: Keep Arms Visible" action, AND Forensic Inspector Recorded Incident Video & Annotated Snapshot
+ *      Review panel (`<video src="/api/media/clips/...">`, HTTP 206, seeded snapshots & Zoom Lightbox)
+ *  11. v6.0 Institutional MBA Gradebook (`/gradebook`): KPI strip, Students × Exams matrix, Flat Curve + Reset,
+ *      Per-Question Item Regrade + Restore, Audited Override modal, `/api/gradebook/export.csv` (`200 text/csv`),
+ *      and Batch LTI 1.3 AGS 2.0 Passback Preview
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -41,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 import { createServer } from '../server/index.js';
+import { RECORDINGS_DIR } from '../server/routes/media.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,11 +58,12 @@ const EXPECTED_LOCAL_MODELS = [
   'integrity_decision.onnx',
   'integrity_temporal_tcn.onnx',
   'minifasnet_v2.onnx',
+  'pose_landmarker_lite.task',
   'silero_vad.onnx',
   'yolox_nano.onnx',
 ];
 
-describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v5.0)', { timeout: 240_000 }, () => {
+describe('Suite 12 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v6.0)', { timeout: 300_000 }, () => {
   let instance;
   let baseUrl;
   let tempDir;
@@ -140,6 +144,12 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
     if (tempDir && fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+    if (marcusSessionId) {
+      const marcusClipDir = path.resolve(RECORDINGS_DIR, marcusSessionId);
+      if (fs.existsSync(marcusClipDir)) {
+        fs.rmSync(marcusClipDir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -312,13 +322,18 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         `Expected Chrome to load onnxWorker bundle with HTTP 200, got: ${JSON.stringify(workerResponses)}`
       );
       assert.ok(hudText.includes('TCN-30×24'), 'Expected TCN-30×24 badge in HUD');
+      assert.ok(hudText.includes('Pose-33'), 'Expected v6.0 Pose-33 badge in HUD');
       assert.ok(hudText.includes('Gaze Calibrated'), 'Expected Gaze Calibrated chip in HUD');
       assert.ok(hudText.includes('Paired'), 'Expected Paired companion status in HUD');
 
-      // v4.0 LiveTelemetryHud deterministic telemetry pills & companion agent status chip
+      // v4.0 + v6.0 LiveTelemetryHud deterministic telemetry pills, body visibility & companion agent chip
       assert.ok(resilienceText.includes('Window Active'), `Expected "Window Active" pill in HUD, got: ${resilienceText}`);
       assert.ok(resilienceText.includes('On-Screen'), `Expected "On-Screen" pill in HUD, got: ${resilienceText}`);
       assert.ok(resilienceText.includes('Cursor Exits'), `Expected "Cursor Exits" pill in HUD, got: ${resilienceText}`);
+      assert.ok(
+        resilienceText.includes('Arms & Torso: Visible') || resilienceText.includes('Out of Sight:'),
+        `Expected v6.0 Pose-33 visibility status pill in HUD, got: ${resilienceText}`
+      );
       assert.ok(
         /Web-Only Mode|Browser Guard MV3|Desktop Sentinel/i.test(resilienceText),
         `Expected companion agent status chip in HUD, got: ${resilienceText}`
@@ -335,9 +350,25 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       }));
       assert.ok(wmCanvasDims.width > 0 && wmCanvasDims.height > 0, `Watermark canvas had zero size: ${JSON.stringify(wmCanvasDims)}`);
 
-      // Answer Question 1 (select first displayed shuffled option) and wait for persistence API 200
+      // v6.0 ExamSoft-Parity MCQ Answer Choice Strikethrough: crosses out Option C WITHOUT selecting it!
       const q1Options = page.locator('.option-list button[role="radio"]');
       assert.equal(await q1Options.count(), 4, 'Expected 4 shuffled MCQ options on Q1');
+      assert.equal(await page.locator('.option-list button[role="radio"][aria-checked="true"]').count(), 0);
+      const strikeBtnC = page.locator('button.option-strike-btn[aria-label="Strike through choice C"]');
+      await strikeBtnC.click();
+      const optionRowC = page.locator('.option-list .option-row-wrap').nth(2);
+      const rowCClass = (await optionRowC.getAttribute('class')) || '';
+      assert.ok(rowCClass.includes('option-row--eliminated'), `Expected Option C crossed out with option-row--eliminated, got: ${rowCClass}`);
+      assert.equal(
+        await page.locator('.option-list button[role="radio"][aria-checked="true"]').count(),
+        0,
+        'Striking through an answer choice must NOT select it!'
+      );
+      await page.locator('button.option-strike-btn[aria-label="Restore choice C"]').click();
+      const restoredRowCClass = (await optionRowC.getAttribute('class')) || '';
+      assert.equal(restoredRowCClass.includes('option-row--eliminated'), false, 'Restoring Option C must clear strikethrough');
+
+      // Answer Question 1 (select first displayed shuffled option) and wait for persistence API 200
       const q1ChoiceText = (await q1Options.nth(0).innerText()).trim();
       const q1SavePromise = page.waitForResponse(
         (res) => res.url().includes(`/api/sessions/${marcusSessionId}/answers`) && res.status() === 200,
@@ -473,6 +504,58 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
         postRedTeamHud.includes('Desktop Sentinel + Browser Guard') && postRedTeamHud.includes('VIOLATION'),
         `Expected Desktop Sentinel + Browser Guard VIOLATION chip in HUD, got: ${postRedTeamHud}`
       );
+
+      // v6.0 Red-Team Trigger 3: Simulate Arm Out-of-Sight + Evidence Snapshot & Clip
+      const armEventPromise = page.waitForResponse(
+        (res) => {
+          if (
+            !res.url().includes(`/api/sessions/${marcusSessionId}/events`) ||
+            res.request().method() !== 'POST' ||
+            res.status() !== 201
+          ) {
+            return false;
+          }
+          try {
+            const body = JSON.parse(res.request().postData() || '{}');
+            return body.eventType === 'body_part_out_of_sight';
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 15_000 }
+      );
+      const armClipPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/sessions/${marcusSessionId}/media/chunks`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 201,
+        { timeout: 20_000 }
+      );
+
+      await page.getByRole('button', { name: /Simulate Arm Out-of-Sight \+ Evidence Snapshot & Clip/i }).click();
+
+      // Verify live body-part coaching/warning banner displays immediately above the question card
+      const bodyBanner = page.locator('.body-warning-banner');
+      await bodyBanner.waitFor({ timeout: 10_000 });
+      const bannerText = await bodyBanner.innerText();
+      assert.match(bannerText, /Left arm and hand are no longer visible/i, `Unexpected body warning banner text: ${bannerText}`);
+
+      // Verify BOTH annotated evidence snapshot event AND incident video clip uploaded cleanly!
+      const armEventJson = await (await armEventPromise).json();
+      assert.equal(armEventJson.event.eventType, 'body_part_out_of_sight');
+      assert.ok(
+        typeof armEventJson.event.snapshotData === 'string' && armEventJson.event.snapshotData.startsWith('data:image/'),
+        'Expected annotated snapshotData uploaded on arm_out_of_sight trigger'
+      );
+
+      const armClipJson = await (await armClipPromise).json();
+      assert.equal(armClipJson.clip.clipType, 'incident_clip');
+      assert.ok(armClipJson.clip.sizeBytes > 0, 'Expected non-empty uploaded WebM incident clip');
+      assert.ok(armClipJson.streamUrl.startsWith('/api/media/clips/'));
+
+      const marcusMedia = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(marcusSessionId)}/media`).then((r) => r.json());
+      assert.ok(marcusMedia.clips.length >= 1, 'Expected >= 1 incident video clip persisted for Marcus session');
+      assert.ok(marcusMedia.snapshots.length >= 1, 'Expected >= 1 annotated evidence snapshot persisted for Marcus session');
       await page.waitForTimeout(300);
 
       await page.getByRole('button', { name: /^Submit Exam$/i }).click();
@@ -672,9 +755,9 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.getByRole('tab', { name: /Downloadable Add-Ons/i }).click();
       await page.getByRole('heading', { name: /VeritasProctor Downloadable Add-Ons & Attestation Center/i }).waitFor({ timeout: 10_000 });
 
-      // Verify both Browser Guard MV3 Extension & Sentinel Desktop Kiosk Agent cards + live .zip links render
+      // Verify both Browser Guard MV3 Extension & Sentinel Secure Browser v6.0 cards + live .zip links render
       await page.getByText(/VeritasProctor Browser Guard/i).first().waitFor({ timeout: 10_000 });
-      await page.getByText(/VeritasProctor Sentinel Desktop/i).first().waitFor({ timeout: 10_000 });
+      await page.getByText(/VeritasProctor Sentinel (Desktop|Secure Browser)/i).first().waitFor({ timeout: 10_000 });
 
       const extLink = page.locator('a[href="/api/downloads/extension.zip"]');
       const deskLink = page.locator('a[href="/api/downloads/desktop-agent.zip"]');
@@ -1024,7 +1107,157 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
   });
 
-  it('9. Zero uncaught browser pageerrors & zero actionable console errors across every route (/, /exam/:id, /companion/:code, /proctor, /admin)', () => {
+  it('9. v6.0 Proctor Command Center (/proctor) in Chrome: Live Fleet Questionable Evidence Snapshot Feed + Warn Keep Arms Visible & Forensic Video Player (HTTP 206) + Seeded Snapshots & Zoom Lightbox', { timeout: 60_000 }, async () => {
+    const page = await context.newPage();
+    attachErrorCollectors(page, 'proctor-v6');
+
+    try {
+      await page.goto(`${baseUrl}/proctor`, { waitUntil: 'networkidle' });
+      await page.getByRole('heading', { name: /Live Proctor & Forensic Review Command Center/i }).waitFor({ timeout: 10_000 });
+
+      // 1. Live Fleet tab: Real-Time Questionable Evidence Snapshot Feed & "Warn: Keep Arms Visible" action
+      const snapshotFeed = page.locator('[aria-label="Real-Time Questionable Evidence Snapshot Feed"]');
+      await snapshotFeed.waitFor({ timeout: 10_000 });
+      await snapshotFeed.getByText(/Real-Time Questionable Evidence Snapshot Feed/i).waitFor({ timeout: 5_000 });
+      const feedCards = snapshotFeed.locator('.snapshot-feed-card');
+      await feedCards.first().waitFor({ timeout: 10_000 });
+      assert.ok((await feedCards.count()) >= 1, 'Expected >= 1 questionable evidence snapshot card in Live Fleet feed');
+
+      const warnControlPromise = page.waitForResponse(
+        (res) =>
+          /\/api\/sessions\/[^/]+\/proctor-action$/.test(new URL(res.url()).pathname) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await feedCards.first().getByRole('button', { name: /Warn: Keep Arms Visible/i }).click();
+      const warnResp = await warnControlPromise;
+      const warnReqBody = JSON.parse(warnResp.request().postData() || '{}');
+      assert.equal(warnReqBody.action, 'warn');
+      assert.equal(warnReqBody.warningCategory, 'body_visibility');
+      await page.getByText(/Dispatched "Keep Arms Visible" framing warning/i).waitFor({ timeout: 10_000 });
+
+      // 2. Forensic Session Inspector on elena-640-demo: Recorded Incident Video & Annotated Snapshot Review + Lightbox
+      await page.getByRole('tab', { name: /Forensic Inspector/i }).click();
+      const sessionSelect = page.locator('#forensic-session-select');
+      await sessionSelect.waitFor({ timeout: 10_000 });
+      await sessionSelect.selectOption('elena-640-demo');
+
+      const mediaPanel = page.locator('[aria-label="Recorded Incident Video and Annotated Snapshot Review"]');
+      await mediaPanel.waitFor({ timeout: 10_000 });
+      await mediaPanel.getByRole('heading', { name: /Recorded Incident Video & Annotated Snapshot Review/i }).waitFor({ timeout: 5_000 });
+
+      // Verify HTML5 <video src="/api/media/clips/..."> renders & supports HTTP 206 byte-range streaming
+      const videoEl = mediaPanel.locator('video.forensic-video-player');
+      await videoEl.waitFor({ timeout: 10_000 });
+      const videoSrc = await videoEl.getAttribute('src');
+      assert.match(videoSrc || '', /^\/api\/media\/clips\/.+/, `Expected <video src="/api/media/clips/...">, got: ${videoSrc}`);
+
+      const rangeResp = await page.request.get(`${baseUrl}${videoSrc}`, {
+        headers: { Range: 'bytes=0-63' },
+      });
+      assert.equal(rangeResp.status(), 206, `Expected HTTP 206 Partial Content on ${videoSrc}, got ${rangeResp.status()}`);
+      assert.equal((await rangeResp.body()).length, 64);
+
+      // Verify seeded annotated snapshots gallery renders & Zoom Lightbox opens/closes cleanly
+      const snapCards = mediaPanel.locator('.forensic-snapshot-card');
+      await snapCards.first().waitFor({ timeout: 10_000 });
+      assert.ok((await snapCards.count()) >= 4, `Expected >= 4 seeded annotated snapshots on elena-640-demo, found ${await snapCards.count()}`);
+
+      await snapCards.first().locator('button.forensic-snapshot-img-btn').click();
+      const lightbox = page.locator('.lightbox-card');
+      await lightbox.waitFor({ timeout: 10_000 });
+      await lightbox.locator('img.lightbox-img').waitFor({ timeout: 5_000 });
+      await lightbox.getByText(/Annotated Forensic Evidence Snapshot/i).waitFor({ timeout: 5_000 });
+      await lightbox.locator('button[aria-label="Close snapshot zoom modal"]').click();
+      await lightbox.waitFor({ state: 'detached', timeout: 5_000 });
+    } finally {
+      await page.close().catch(() => {});
+    }
+  });
+
+  it('10. v6.0 Institutional MBA Gradebook (/gradebook) in Chrome: KPI Strip, Students × Exams Matrix, Flat Curve + Reset, Item Regrade, Audited Override Modal, CSV Export & Batch LTI AGS 2.0 Preview', { timeout: 60_000 }, async () => {
+    const page = await context.newPage();
+    attachErrorCollectors(page, 'gradebook');
+
+    try {
+      await page.goto(`${baseUrl}/gradebook`, { waitUntil: 'networkidle' });
+      await page.getByRole('heading', { name: /MBA Institutional Gradebook/i }).waitFor({ timeout: 10_000 });
+
+      // 1. Verify KPI strip & Students × MBA Examinations matrix render cleanly
+      const kpiStrip = page.locator('.gb-kpi-strip');
+      await kpiStrip.waitFor({ timeout: 10_000 });
+      const kpiText = await kpiStrip.innerText();
+      assert.match(kpiText, /Total MBA Candidates/i);
+      assert.match(kpiText, /Cohort Mean %/i);
+      assert.match(kpiText, /Cohort MBA GPA/i);
+      assert.match(kpiText, /Held for Integrity Review/i);
+      assert.match(kpiText, /Pending Rubric/i);
+
+      const matrixTable = page.locator('table.gb-matrix-table');
+      await matrixTable.waitFor({ timeout: 10_000 });
+      assert.ok((await matrixTable.locator('tbody tr').count()) >= 3, 'Expected >= 3 MBA candidates in Gradebook matrix');
+      await matrixTable.getByText(/Held — Integrity Review/i).first().waitFor({ timeout: 5_000 });
+
+      // 2. Verify /api/gradebook/export.csv link renders & returns HTTP 200 text/csv
+      const csvLinks = page.locator('a[href="/api/gradebook/export.csv"]');
+      assert.ok((await csvLinks.count()) >= 1, 'Expected /api/gradebook/export.csv download link on /gradebook');
+      const csvResp = await page.request.get(`${baseUrl}/api/gradebook/export.csv`);
+      assert.equal(csvResp.status(), 200);
+      assert.ok((csvResp.headers()['content-type'] || '').includes('text/csv'));
+      const csvText = await csvResp.text();
+      assert.ok(csvText.includes('Student,ID,SIS User ID') && csvText.includes('Elena Vance'));
+
+      // 3. Batch LTI 1.3 AGS 2.0 Passback Preview on mba-640-midterm (verifies held sessions including Elena excluded!)
+      await page.locator('#gb-ags-exam-select').selectOption('mba-640-midterm');
+      await page.getByRole('button', { name: /Batch LTI 1\.3 AGS 2\.0 Passback Preview/i }).click();
+      await page.locator('.badge', { hasText: /AGS 2\.0 · MBA-640/i }).waitFor({ timeout: 10_000 });
+      await page.locator('.badge', { hasText: /Eligible for Passback:/i }).waitFor({ timeout: 5_000 });
+      await page.locator('.badge', { hasText: /Held Excluded:\s*[1-9]\d*/i }).waitFor({ timeout: 5_000 });
+      await page.getByText(/Elena Vance/i).first().waitFor({ timeout: 5_000 });
+      await page.locator('pre.code-block', { hasText: /"agsVersion":\s*"2\.0"/ }).waitFor({ timeout: 5_000 });
+
+      // 4. Exam Curve Workbench: Apply Flat Curve (+5 pts) -> verify CURVE ACTIVE -> Reset Curve
+      await page.locator('#gb-workbench-exam-select').selectOption('mba-640-midterm');
+      await page.locator('#gb-curve-mode').selectOption('flat');
+      await page.locator('#gb-curve-amount').fill('5');
+      await page.locator('#gb-curve-reason').fill('Chrome E2E Flat +5 Calibration');
+      await page.getByRole('button', { name: /^Apply Curve$/i }).click();
+      await page.getByText(/Applied flat curve to MBA-640/i).waitFor({ timeout: 10_000 });
+      await page.locator('.badge', { hasText: /CURVE ACTIVE/i }).waitFor({ timeout: 5_000 });
+
+      await page.locator('#gb-curve-mode').selectOption('reset');
+      await page.getByRole('button', { name: /^Reset Curve$/i }).click();
+      await page.getByText(/Reset curve on MBA-640/i).waitFor({ timeout: 10_000 });
+
+      // 5. Per-Question Item Regrade: Grant Full Credit to All on mba640-q7 -> Restore
+      await page.locator('#gb-regrade-question').selectOption('mba640-q7');
+      await page.locator('#gb-regrade-reason').fill('Chrome E2E Psychometric Review');
+      await page.getByRole('button', { name: /Grant Full Credit to All/i }).click();
+      await page.getByText(/Applied "grant all" on mba640-q7/i).waitFor({ timeout: 10_000 });
+      await page.locator('.badge', { hasText: /1 Active Rule/i }).waitFor({ timeout: 5_000 });
+
+      await page.getByRole('button', { name: /^Restore$/i }).first().click();
+      await page.getByText(/Applied "restore" on mba640-q7/i).waitFor({ timeout: 10_000 });
+      await page.locator('.badge', { hasText: /0 Active Rules/i }).waitFor({ timeout: 5_000 });
+
+      // 6. Execute Audited Override Modal on Elena Vance's Held MBA-640 cell
+      const elenaRow = matrixTable.locator('tbody tr', { hasText: 'Elena Vance' });
+      await elenaRow.locator('.gb-cell--held').getByRole('button', { name: /Override \/ Release/i }).click();
+      await page.locator('#gb-override-title', { hasText: /Elena Vance — MBA-640/i }).waitFor({ timeout: 10_000 });
+      await page.locator('#gb-override-score').fill('79.0');
+      await page.locator('#gb-override-reason').fill('Headless Chrome E2E Committee Resolution: Integrity hold released & adjusted grade finalized.');
+      await page.getByRole('button', { name: /Save Audited Override/i }).click();
+
+      await page.locator('#gb-override-title').waitFor({ state: 'detached', timeout: 10_000 });
+      await page.getByText(/Applied grade override \(79\.0%\) & released integrity hold for Elena Vance \(MBA-640\)/i).waitFor({ timeout: 10_000 });
+      await page.locator('.gb-audit-list .badge', { hasText: /GRADE OVERRIDE/i }).first().waitFor({ timeout: 5_000 });
+    } finally {
+      await page.close().catch(() => {});
+    }
+  });
+
+  it('11. Zero uncaught browser pageerrors & zero actionable console errors across ALL 6 routes (/, /exam/:id, /companion/:code, /proctor, /gradebook, /admin)', () => {
     const expectedAdmin401Errors = allConsoleErrors.filter(
       (msg) => msg.includes('[admin-addons]') && msg.includes('401 (Unauthorized)')
     );
@@ -1051,4 +1284,5 @@ describe('Suite 11 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     );
   });
 });
+
 

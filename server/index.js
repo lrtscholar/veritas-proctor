@@ -19,6 +19,8 @@ import { createProctorRouter } from './routes/proctor.js';
 import { createLtiRouter, getLtiJwks } from './routes/lti.js';
 import { createDownloadsRouter } from './routes/downloads.js';
 import { createAdminConfigRouter } from './routes/adminConfig.js';
+import { createMediaRouter } from './routes/media.js';
+import { createGradebookRouter } from './routes/gradebook.js';
 
 function stripStudentSensitiveExamFields(exam) {
   if (!exam || typeof exam !== 'object' || !Array.isArray(exam.questions)) {
@@ -83,6 +85,13 @@ const MODEL_CATALOG = {
     inputShape: '[1, 224, 224, 3]',
     purpose:
       '21-keypoint dual-hand tracking for off-desk reach & AutoOEP Hand-Object Interaction (HOI)',
+  },
+  'pose_landmarker_lite.task': {
+    license: 'Apache-2.0',
+    tier: 'Tier 1 Upper-Body / Arms Pose',
+    inputShape: '[1, 256, 256, 3]',
+    purpose:
+      '33 landmarks (shoulders, elbows, wrists, torso) for upper-body framing, posture & arm visibility monitoring',
   },
   'efficientdet_lite0.tflite': {
     license: 'Apache-2.0',
@@ -255,8 +264,8 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
   const app = express();
   app.set('trust proxy', true);
   app.use(cors());
-  app.use(express.json({ limit: '15mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+  app.use(express.json({ limit: '20mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 
   const httpServer = http.createServer(app);
   const effectiveCompanionGraceMs =
@@ -329,6 +338,8 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
   app.use('/api/exams', sanitizeStudentExamsResponseMiddleware, createExamsRouter());
   app.post('/api/sessions/:id/events', eventIngestionLimiter);
   app.use('/api/sessions', createSessionsRouter(wsHub));
+  app.use('/api/gradebook', createGradebookRouter(wsHub));
+  app.use('/api', createMediaRouter(wsHub));
   app.use('/api/forensics', forensicsLimiter);
   app.use('/api/downloads', createDownloadsRouter(wsHub));
   app.use('/api', createProctorRouter(wsHub));

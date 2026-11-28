@@ -3,6 +3,7 @@ import {
   BookOpen,
   Smartphone,
   ShieldCheck,
+  GraduationCap,
   Sliders,
 } from 'lucide-react';
 import { INSTITUTION } from '@shared/constants.js';
@@ -41,6 +42,7 @@ const NAV_ITEMS = [
   { path: '/', label: 'Student Portal', icon: BookOpen, match: (p) => p === '/' || p.startsWith('/exam') },
   { path: '/companion', label: 'Mobile Companion', icon: Smartphone, match: (p) => p.startsWith('/companion') },
   { path: '/proctor', label: 'Proctor Command', icon: ShieldCheck, match: (p) => p.startsWith('/proctor') },
+  { path: '/gradebook', label: 'Gradebook', icon: GraduationCap, match: (p) => p.startsWith('/gradebook') },
   { path: '/admin', label: 'Admin & LTI/SEB', icon: Sliders, match: (p) => p.startsWith('/admin') },
 ];
 

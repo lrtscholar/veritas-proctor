@@ -8,6 +8,8 @@
  *        yaw/pitch/roll, gaze blendshapes, jaw/lip motion, geometric face descriptor)
  *      - HandLandmarker (`/models/hand_landmarker.task` — 21 landmarks × 2 hands,
  *        ear/face proximity, off-desk tracking, and AutoOEP HOI coupling)
+ *      - PoseLandmarker (`/models/pose_landmarker_lite.task` — 33 landmarks, upper-body /
+ *        arms / wrists visibility tracking, out-of-sight coaching & formal warning hysteresis)
  *      - ObjectDetector (`/models/efficientdet_lite0.tflite` — fallback detector)
  *   2. Locally bundled Apache-2.0 ONNX Runtime Web Vision & Biometrics (`biometricEngine.js`):
  *      - YoloxNanoOnnxDetector (`/models/yolox_nano.onnx`, 416×416 anchor-free multi-stride)
@@ -18,9 +20,10 @@
  *   3. Pluggable Institutional ONNX Runtime Web YOLOv8 / YOLO11 Detector (`YoloOnnxDetector`)
  *   4. Staggered Multi-Rate Scheduling:
  *      - Face + CLAHE assessment: every frame (1×)
- *      - Hands: every 2nd frame (0.5×)
+ *      - Hands + Upper-Body Pose: every 2nd frame (0.5×, governor-scaled)
  *      - YOLOX-Nano / Object Detection: every 3rd frame (0.33×)
  *      - FaceX-Nano + MiniFASNetV2: every 5 seconds (0.2 Hz)
+ *   5. Forensic Evidence Snapshots (`captureAnnotatedSnapshot`) with AI overlays & timestamp bar
  */
 
 import { PROHIBITED_OBJECT_MAP } from '../../../shared/constants.js';
@@ -45,17 +48,22 @@ export {
 const MEDIAPIPE_WASM_LOCAL = '/mediapipe';
 const MEDIAPIPE_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm';
 
-const DEFAULT_MODEL_URLS = {
+export const LOCAL_MODEL_URLS = {
   faceLandmarker: '/models/face_landmarker.task',
   handLandmarker: '/models/hand_landmarker.task',
+  poseLandmarker: '/models/pose_landmarker_lite.task',
   objectDetector: '/models/efficientdet_lite0.tflite',
 };
+
+export const DEFAULT_MODEL_URLS = { ...LOCAL_MODEL_URLS };
 
 const CDN_FALLBACK_MODEL_URLS = {
   faceLandmarker:
     'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
   handLandmarker:
     'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+  poseLandmarker:
+    'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
   objectDetector:
     'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
 };
@@ -523,10 +531,514 @@ function computeFaceBoundingBox(landmarks) {
   };
 }
 
+export const POSE_LANDMARK_INDICES = {
+  NOSE: 0,
+  LEFT_SHOULDER: 11,
+  RIGHT_SHOULDER: 12,
+  LEFT_ELBOW: 13,
+  RIGHT_ELBOW: 14,
+  LEFT_WRIST: 15,
+  RIGHT_WRIST: 16,
+  LEFT_HIP: 23,
+  RIGHT_HIP: 24,
+};
+
+const BODY_PART_LANDMARK_MAP = [
+  { key: 'head_face', index: POSE_LANDMARK_INDICES.NOSE, weight: 0.20 },
+  { key: 'left_shoulder', index: POSE_LANDMARK_INDICES.LEFT_SHOULDER, weight: 0.14 },
+  { key: 'right_shoulder', index: POSE_LANDMARK_INDICES.RIGHT_SHOULDER, weight: 0.14 },
+  { key: 'left_arm_elbow', index: POSE_LANDMARK_INDICES.LEFT_ELBOW, weight: 0.12 },
+  { key: 'right_arm_elbow', index: POSE_LANDMARK_INDICES.RIGHT_ELBOW, weight: 0.12 },
+  { key: 'left_hand_wrist', index: POSE_LANDMARK_INDICES.LEFT_WRIST, weight: 0.14 },
+  { key: 'right_hand_wrist', index: POSE_LANDMARK_INDICES.RIGHT_WRIST, weight: 0.14 },
+];
+
+const BODY_PART_MESSAGES = {
+  head_face:
+    'Your head and face are no longer clearly visible — please stay centered in front of the camera.',
+  left_arm_hand:
+    'Left arm and hand are no longer visible — please keep both arms and wrists inside the camera view.',
+  right_arm_hand:
+    'Right arm and hand are no longer visible — please bring your right arm back above the desk.',
+  both_arms_hands:
+    'Both arms and hands are out of sight — please place both hands visibly on your workspace.',
+  upper_body:
+    'Your upper body / shoulders are no longer centered in view — please reposition in front of the webcam.',
+};
+
+// Minimal valid 1×1 neutral slate JPEG fallback for pure headless Node environments without Canvas DOM
+const MINIMAL_FALLBACK_JPEG_DATA_URL =
+  'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+
+function isPointFinite(pt) {
+  return Boolean(pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+}
+
+function getLandmarkVisibility(pt) {
+  if (!isPointFinite(pt)) return 0;
+  if (Number.isFinite(pt.visibility)) return clamp(pt.visibility, 0, 1);
+  if (Number.isFinite(pt.presence)) return clamp(pt.presence, 0, 1);
+  return 1;
+}
+
+function isPointInBounds(pt, bounds) {
+  if (!isPointFinite(pt)) return false;
+  return (
+    pt.x >= bounds.minX &&
+    pt.x <= bounds.maxX &&
+    pt.y >= bounds.minY &&
+    pt.y <= bounds.maxY
+  );
+}
+
+/**
+ * Pure, Node-testable Upper-Body & Arms Out-of-Sight Coaching/Warning State Machine (v6.0).
+ * Tracks explicit upper-body zones from MediaPipe 33-point Pose landmarks (`0` nose, `11/12`
+ * shoulders, `13/14` elbows, `15/16` wrists), cross-corroborated with `HandLandmarker` hands
+ * and `FaceLandmarker` face count so visible hands are never falsely flagged missing.
+ */
+export class BodyPartVisibilityTracker {
+  constructor(options = {}) {
+    this.visibilityThreshold = options.visibilityThreshold ?? 0.42;
+    this.bounds = {
+      minX: options.minX ?? 0.02,
+      maxX: options.maxX ?? 0.98,
+      minY: options.minY ?? 0.02,
+      maxY: options.maxY ?? 0.96,
+    };
+    this.coachingThresholdMs = Math.max(0, Number(options.coachingThresholdMs ?? 2500));
+    this.warningThresholdMs = Math.max(
+      this.coachingThresholdMs,
+      Number(options.warningThresholdMs ?? 6000)
+    );
+    this.shoulderTiltThresholdDeg = Number(options.shoulderTiltThresholdDeg ?? 26);
+    this.torsoDropThresholdY = Number(options.torsoDropThresholdY ?? 0.84);
+
+    this.reset();
+  }
+
+  reset() {
+    this.missingSince = {
+      head_face: null,
+      left_shoulder: null,
+      right_shoulder: null,
+      left_arm_elbow: null,
+      right_arm_elbow: null,
+      left_hand_wrist: null,
+      right_hand_wrist: null,
+    };
+    this._lastTimestamp = 0;
+  }
+
+  createDefaultVisibilityMap(faceVisible = false) {
+    const map = {};
+    for (const part of BODY_PART_LANDMARK_MAP) {
+      const visible = part.key === 'head_face' ? Boolean(faceVisible) : true;
+      map[part.key] = {
+        visible,
+        visibility: visible ? 1 : 0,
+        inFrame: visible,
+        corroboratedBy: visible && part.key === 'head_face' ? 'face_landmarker' : null,
+        missingMs: 0,
+        tier: 'ok',
+        point: null,
+      };
+    }
+    return map;
+  }
+
+  _tierForDuration(ms) {
+    if (ms >= this.warningThresholdMs) return 'warning';
+    if (ms >= this.coachingThresholdMs) return 'coaching';
+    return null;
+  }
+
+  _extractHandObservations(hands) {
+    const observations = [];
+    if (!hands) return observations;
+
+    if (Array.isArray(hands)) {
+      for (const h of hands) {
+        if (Array.isArray(h) && isPointFinite(h[0])) {
+          observations.push({ point: h[0], handedness: null });
+        } else if (h && isPointFinite(h.wrist)) {
+          observations.push({ point: h.wrist, handedness: h.handedness || h.side || null });
+        } else if (isPointFinite(h)) {
+          observations.push({ point: h, handedness: h.handedness || h.side || null });
+        }
+      }
+      return observations;
+    }
+
+    if (typeof hands === 'object' && Array.isArray(hands.landmarks)) {
+      const handednesses = Array.isArray(hands.handedness) ? hands.handedness : [];
+      for (let i = 0; i < hands.landmarks.length; i += 1) {
+        const lm = hands.landmarks[i];
+        if (Array.isArray(lm) && isPointFinite(lm[0])) {
+          observations.push({ point: lm[0], handedness: handednesses[i] || null });
+        } else if (lm && isPointFinite(lm.wrist)) {
+          observations.push({ point: lm.wrist, handedness: lm.handedness || handednesses[i] || null });
+        }
+      }
+    }
+    return observations;
+  }
+
+  _resolveHandSide(obs, poseLandmarks) {
+    const pt = obs.point;
+    const hasPose = Array.isArray(poseLandmarks) && poseLandmarks.length >= 17;
+    if (hasPose) {
+      const lShoulder = poseLandmarks[POSE_LANDMARK_INDICES.LEFT_SHOULDER];
+      const rShoulder = poseLandmarks[POSE_LANDMARK_INDICES.RIGHT_SHOULDER];
+      const lElbow = poseLandmarks[POSE_LANDMARK_INDICES.LEFT_ELBOW];
+      const rElbow = poseLandmarks[POSE_LANDMARK_INDICES.RIGHT_ELBOW];
+      const lWrist = poseLandmarks[POSE_LANDMARK_INDICES.LEFT_WRIST];
+      const rWrist = poseLandmarks[POSE_LANDMARK_INDICES.RIGHT_WRIST];
+
+      const pickAnchor = (w, e, s) => {
+        if (isPointFinite(w) && isPointInBounds(w, { minX: -0.1, maxX: 1.1, minY: -0.1, maxY: 1.1 })) {
+          return w;
+        }
+        if (isPointFinite(e)) return e;
+        if (isPointFinite(s)) return s;
+        return null;
+      };
+
+      const leftAnchor = pickAnchor(lWrist, lElbow, lShoulder);
+      const rightAnchor = pickAnchor(rWrist, rElbow, rShoulder);
+
+      if (leftAnchor && rightAnchor) {
+        const dLeft = dist2D(pt, leftAnchor);
+        const dRight = dist2D(pt, rightAnchor);
+        if (Math.abs(dLeft - dRight) > 0.04) {
+          return dLeft < dRight ? 'left' : 'right';
+        }
+      }
+
+      if (isPointFinite(lShoulder) && isPointFinite(rShoulder)) {
+        const midX = (lShoulder.x + rShoulder.x) * 0.5;
+        const leftIsGreaterX = lShoulder.x >= rShoulder.x;
+        if (pt.x >= midX) return leftIsGreaterX ? 'left' : 'right';
+        return leftIsGreaterX ? 'right' : 'left';
+      }
+    }
+
+    if (typeof obs.handedness === 'string') {
+      const lower = obs.handedness.toLowerCase();
+      if (lower.includes('left')) return 'left';
+      if (lower.includes('right')) return 'right';
+    }
+
+    return pt.x >= 0.5 ? 'left' : 'right';
+  }
+
+  _corroborateHands({
+    poseLandmarks,
+    poseLeftWristVisible,
+    poseRightWristVisible,
+    leftWristRawVis,
+    rightWristRawVis,
+    leftElbowVisible,
+    rightElbowVisible,
+    handCount,
+    hands,
+  }) {
+    const observations = this._extractHandObservations(hands);
+    const declaredCount = Math.max(
+      Number.isFinite(Number(handCount)) ? Number(handCount) : 0,
+      Number.isFinite(Number(hands?.count)) ? Number(hands.count) : 0,
+      observations.length
+    );
+
+    if (declaredCount <= 0) {
+      return { left: false, right: false };
+    }
+
+    // Two hands clearly seen by HandLandmarker corroborate both wrists
+    if (declaredCount >= 2) {
+      return { left: true, right: true };
+    }
+
+    // Exactly 1 hand detected: use landmark geometry when available
+    if (observations.length >= 1) {
+      const side = this._resolveHandSide(observations[0], poseLandmarks);
+      return {
+        left: side === 'left',
+        right: side === 'right',
+      };
+    }
+
+    // Scalar handCount === 1 without landmark coordinates:
+    // If one pose wrist is already visible, that single detected hand accounts for it
+    if (poseLeftWristVisible && !poseRightWristVisible) {
+      return { left: true, right: false };
+    }
+    if (poseRightWristVisible && !poseLeftWristVisible) {
+      return { left: false, right: true };
+    }
+    if (poseLeftWristVisible && poseRightWristVisible) {
+      return { left: true, right: true };
+    }
+
+    // Neither pose wrist passed threshold: corroborate the side most likely visible
+    if (leftElbowVisible && !rightElbowVisible) return { left: true, right: false };
+    if (rightElbowVisible && !leftElbowVisible) return { left: false, right: true };
+    if (leftWristRawVis > rightWristRawVis) return { left: true, right: false };
+    return { left: false, right: true };
+  }
+
+  evaluate({
+    poseLandmarks = null,
+    handCount = 0,
+    hands = null,
+    faceCount = 0,
+    timestamp = Date.now(),
+  } = {}) {
+    const ts = Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now();
+    this._lastTimestamp = ts;
+
+    const detected = Array.isArray(poseLandmarks) && poseLandmarks.length >= 17;
+
+    // 1. Raw per-part pose assessment
+    const rawEval = {};
+    for (const part of BODY_PART_LANDMARK_MAP) {
+      const pt = detected ? poseLandmarks[part.index] : null;
+      const vis = getLandmarkVisibility(pt);
+      const inFrame = isPointInBounds(pt, this.bounds);
+      const poseVisible = Boolean(pt && vis >= this.visibilityThreshold && inFrame);
+      rawEval[part.key] = {
+        pt,
+        vis,
+        inFrame,
+        poseVisible,
+      };
+    }
+
+    // 2. Cross-corroborate hands with HandLandmarker & head with FaceLandmarker
+    const handCorrob = this._corroborateHands({
+      poseLandmarks,
+      poseLeftWristVisible: rawEval.left_hand_wrist.poseVisible,
+      poseRightWristVisible: rawEval.right_hand_wrist.poseVisible,
+      leftWristRawVis: rawEval.left_hand_wrist.vis,
+      rightWristRawVis: rawEval.right_hand_wrist.vis,
+      leftElbowVisible: rawEval.left_arm_elbow.poseVisible,
+      rightElbowVisible: rawEval.right_arm_elbow.poseVisible,
+      handCount,
+      hands,
+    });
+
+    const visibilityMap = {};
+    const missingParts = [];
+    const missingMsMap = {};
+    let weightedVisibilitySum = 0;
+
+    for (const part of BODY_PART_LANDMARK_MAP) {
+      const raw = rawEval[part.key];
+      let visible = raw.poseVisible;
+      let corroboratedBy = raw.poseVisible ? 'pose' : null;
+      let effectiveVis = raw.vis;
+      let effectiveInFrame = raw.inFrame;
+
+      if (!visible && part.key === 'head_face' && Number(faceCount) > 0) {
+        visible = true;
+        corroboratedBy = 'face_landmarker';
+        effectiveVis = Math.max(effectiveVis, 0.85);
+        effectiveInFrame = true;
+      } else if (!visible && part.key === 'left_hand_wrist' && handCorrob.left) {
+        visible = true;
+        corroboratedBy = 'hand_landmarker';
+        effectiveVis = Math.max(effectiveVis, 0.85);
+        effectiveInFrame = true;
+      } else if (!visible && part.key === 'right_hand_wrist' && handCorrob.right) {
+        visible = true;
+        corroboratedBy = 'hand_landmarker';
+        effectiveVis = Math.max(effectiveVis, 0.85);
+        effectiveInFrame = true;
+      }
+
+      // Temporal hysteresis tracking
+      let missingMs = 0;
+      if (visible) {
+        this.missingSince[part.key] = null;
+        weightedVisibilitySum += part.weight;
+      } else {
+        if (this.missingSince[part.key] === null) {
+          this.missingSince[part.key] = ts;
+        }
+        missingMs = Math.max(0, Math.round(ts - this.missingSince[part.key]));
+        missingParts.push(part.key);
+      }
+
+      missingMsMap[part.key] = missingMs;
+      const tier = visible ? 'ok' : this._tierForDuration(missingMs) || 'tracking_gap';
+
+      visibilityMap[part.key] = {
+        visible,
+        visibility: Number(clamp(effectiveVis, 0, 1).toFixed(3)),
+        inFrame: effectiveInFrame,
+        corroboratedBy,
+        missingMs,
+        tier,
+        point: isPointFinite(raw.pt)
+          ? { x: Number(raw.pt.x.toFixed(4)), y: Number(raw.pt.y.toFixed(4)) }
+          : null,
+      };
+    }
+
+    // 3. Build grouped, non-duplicative coaching / formal warnings (only for currently missing parts!)
+    const activeWarnings = [];
+    const tierForPart = (key) =>
+      visibilityMap[key].visible ? null : this._tierForDuration(missingMsMap[key]);
+
+    const headTier = tierForPart('head_face');
+    if (headTier) {
+      activeWarnings.push({
+        code: 'head_face_missing',
+        part: 'head_face',
+        tier: headTier,
+        message: BODY_PART_MESSAGES.head_face,
+        missingMs: missingMsMap.head_face,
+      });
+    }
+
+    const leftShoulderTier = tierForPart('left_shoulder');
+    const rightShoulderTier = tierForPart('right_shoulder');
+    const leftShoulderMs = visibilityMap.left_shoulder.visible ? 0 : missingMsMap.left_shoulder;
+    const rightShoulderMs = visibilityMap.right_shoulder.visible ? 0 : missingMsMap.right_shoulder;
+    const torsoMissingMs = Math.max(leftShoulderMs, rightShoulderMs);
+    const torsoTier =
+      leftShoulderTier || rightShoulderTier ? this._tierForDuration(torsoMissingMs) : null;
+    if (torsoTier) {
+      const bothShouldersOut = Boolean(leftShoulderTier && rightShoulderTier);
+      activeWarnings.push({
+        code: 'upper_body_out_of_frame',
+        part: bothShouldersOut
+          ? 'upper_body'
+          : leftShoulderTier
+          ? 'left_shoulder'
+          : 'right_shoulder',
+        tier: torsoTier,
+        message: BODY_PART_MESSAGES.upper_body,
+        missingMs: torsoMissingMs,
+      });
+    }
+
+    const leftElbowTier = tierForPart('left_arm_elbow');
+    const leftWristTier = tierForPart('left_hand_wrist');
+    const rightElbowTier = tierForPart('right_arm_elbow');
+    const rightWristTier = tierForPart('right_hand_wrist');
+
+    const leftLimbMs = Math.max(
+      visibilityMap.left_arm_elbow.visible ? 0 : missingMsMap.left_arm_elbow,
+      visibilityMap.left_hand_wrist.visible ? 0 : missingMsMap.left_hand_wrist
+    );
+    const rightLimbMs = Math.max(
+      visibilityMap.right_arm_elbow.visible ? 0 : missingMsMap.right_arm_elbow,
+      visibilityMap.right_hand_wrist.visible ? 0 : missingMsMap.right_hand_wrist
+    );
+    const leftLimbTier =
+      leftElbowTier || leftWristTier ? this._tierForDuration(leftLimbMs) : null;
+    const rightLimbTier =
+      rightElbowTier || rightWristTier ? this._tierForDuration(rightLimbMs) : null;
+
+    if (leftLimbTier && rightLimbTier) {
+      const combinedMs = Math.max(leftLimbMs, rightLimbMs);
+      activeWarnings.push({
+        code: 'both_arms_hands_missing',
+        part: 'both_arms_hands',
+        tier: this._tierForDuration(combinedMs),
+        message: BODY_PART_MESSAGES.both_arms_hands,
+        missingMs: combinedMs,
+      });
+    } else if (leftLimbTier) {
+      const bothLeftOut = Boolean(leftElbowTier && leftWristTier);
+      activeWarnings.push({
+        code: 'left_arm_hand_missing',
+        part: bothLeftOut
+          ? 'left_arm_hand'
+          : leftWristTier
+          ? 'left_hand_wrist'
+          : 'left_arm_elbow',
+        tier: leftLimbTier,
+        message: BODY_PART_MESSAGES.left_arm_hand,
+        missingMs: leftLimbMs,
+      });
+    } else if (rightLimbTier) {
+      const bothRightOut = Boolean(rightElbowTier && rightWristTier);
+      activeWarnings.push({
+        code: 'right_arm_hand_missing',
+        part: bothRightOut
+          ? 'right_arm_hand'
+          : rightWristTier
+          ? 'right_hand_wrist'
+          : 'right_arm_elbow',
+        tier: rightLimbTier,
+        message: BODY_PART_MESSAGES.right_arm_hand,
+        missingMs: rightLimbMs,
+      });
+    }
+
+    // Prioritize formal warnings ahead of coaching nudges, then longest duration
+    activeWarnings.sort((a, b) => {
+      const rank = (t) => (t === 'warning' ? 2 : t === 'coaching' ? 1 : 0);
+      const dr = rank(b.tier) - rank(a.tier);
+      return dr !== 0 ? dr : b.missingMs - a.missingMs;
+    });
+
+    // 4. Posture anomaly: shoulder tilt > 26°, severe torso drop, severe lateral lean, or hunch
+    let shoulderTiltDeg = 0;
+    let postureAnomaly = false;
+    const lShoulder = rawEval.left_shoulder.pt;
+    const rShoulder = rawEval.right_shoulder.pt;
+    const nosePt = rawEval.head_face.pt;
+
+    if (
+      visibilityMap.left_shoulder.visible &&
+      visibilityMap.right_shoulder.visible &&
+      isPointFinite(lShoulder) &&
+      isPointFinite(rShoulder)
+    ) {
+      const dx = Math.abs(lShoulder.x - rShoulder.x);
+      const dy = lShoulder.y - rShoulder.y;
+      if (dx > 0.03) {
+        shoulderTiltDeg = Number(((Math.atan2(Math.abs(dy), dx) * 180) / Math.PI).toFixed(1));
+      }
+      const shoulderMidX = (lShoulder.x + rShoulder.x) * 0.5;
+      const shoulderMidY = (lShoulder.y + rShoulder.y) * 0.5;
+      const torsoDropped = shoulderMidY > this.torsoDropThresholdY;
+      const severeLateralLean = shoulderMidX < 0.16 || shoulderMidX > 0.84;
+      const severeSlouch = Boolean(
+        visibilityMap.head_face.visible && isPointFinite(nosePt) && nosePt.y > shoulderMidY - 0.02
+      );
+      postureAnomaly = Boolean(
+        shoulderTiltDeg > this.shoulderTiltThresholdDeg ||
+          torsoDropped ||
+          severeLateralLean ||
+          severeSlouch
+      );
+    } else if (torsoTier) {
+      postureAnomaly = true;
+    }
+
+    const bodyVisibilityScore = Number(clamp(weightedVisibilitySum, 0, 1).toFixed(3));
+
+    return {
+      detected,
+      visibilityMap,
+      missingParts,
+      activeWarnings,
+      postureAnomaly,
+      bodyVisibilityScore,
+      shoulderTiltDeg,
+    };
+  }
+}
+
 const PERFORMANCE_TIER_CONFIGS = [
   {
     tier: 'FULL_FIDELITY',
     handStride: 2,
+    poseStride: 2,
     objectStride: 3,
     biometricIntervalMs: 5000,
     targetFps: 10,
@@ -534,6 +1046,7 @@ const PERFORMANCE_TIER_CONFIGS = [
   {
     tier: 'BALANCED',
     handStride: 3,
+    poseStride: 3,
     objectStride: 5,
     biometricIntervalMs: 8000,
     targetFps: 6,
@@ -541,6 +1054,7 @@ const PERFORMANCE_TIER_CONFIGS = [
   {
     tier: 'LOW_POWER_EDGE',
     handStride: 5,
+    poseStride: 5,
     objectStride: 8,
     biometricIntervalMs: 12000,
     targetFps: 4,
@@ -548,6 +1062,7 @@ const PERFORMANCE_TIER_CONFIGS = [
   {
     tier: 'SURVIVAL_FALLBACK',
     handStride: 8,
+    poseStride: 8,
     objectStride: 12,
     biometricIntervalMs: 20000,
     targetFps: 2,
@@ -664,6 +1179,7 @@ export class PerformanceGovernor {
       p50Ms: this._p50Ms,
       p90Ms: this._p90Ms,
       handStride: cfg.handStride,
+      poseStride: cfg.poseStride,
       objectStride: cfg.objectStride,
       biometricIntervalMs: cfg.biometricIntervalMs,
       targetFps: cfg.targetFps,
@@ -674,6 +1190,7 @@ export class PerformanceGovernor {
 export class VisionProctoringEngine {
   constructor(options = {}) {
     this.enableHands = options.enableHands ?? true;
+    this.enablePose = options.enablePose ?? true;
     this.enableObjects = options.enableObjects ?? true;
     this.enableYolox = options.enableYolox ?? true;
     this.enableBiometrics = options.enableBiometrics ?? true;
@@ -685,6 +1202,7 @@ export class VisionProctoringEngine {
     // MediaPipe Tasks Vision detectors
     this.faceLandmarker = null;
     this.handLandmarker = null;
+    this.poseLandmarker = null;
     this.objectDetector = null;
 
     // Pluggable institutional YOLO detector (YOLOv8/YOLO11)
@@ -716,12 +1234,14 @@ export class VisionProctoringEngine {
     this._modelSources = {
       faceLandmarker: null,
       handLandmarker: null,
+      poseLandmarker: null,
       objectDetector: null,
     };
 
-    // Adaptive thermal/latency governor & personal monitor-angle gaze calibration (v3.0)
+    // Adaptive thermal/latency governor, gaze calibration (v3.0), & upper-body visibility tracker (v6.0)
     this.governor = new PerformanceGovernor(options.governor || {});
     this.gazeBaseline = null;
+    this.bodyTracker = new BodyPartVisibilityTracker(options.bodyTracker || {});
 
     // State & staggered multi-rate caches
     this.baselineDescriptor = null;
@@ -739,7 +1259,10 @@ export class VisionProctoringEngine {
       holdingObjectZone: false,
       offDesk: false,
       landmarks: [],
+      handedness: [],
     };
+    this._cachedPoseLandmarks = null;
+    this._cachedPose = this._defaultPoseResult(0);
     this._rawProhibitedObjects = [];
     this._cachedObjects = [];
     this._cachedSuppressedObjects = [];
@@ -822,7 +1345,13 @@ export class VisionProctoringEngine {
       (async () => {
         try {
           const vision = await import('@mediapipe/tasks-vision');
-          const { FilesetResolver, FaceLandmarker, HandLandmarker, ObjectDetector } = vision;
+          const {
+            FilesetResolver,
+            FaceLandmarker,
+            HandLandmarker,
+            PoseLandmarker,
+            ObjectDetector,
+          } = vision;
 
           let fileset;
           try {
@@ -926,6 +1455,30 @@ export class VisionProctoringEngine {
             );
           }
 
+          if (this.enablePose && PoseLandmarker) {
+            mpTasks.push(
+              createLocalFirst(
+                'poseLandmarker',
+                (fs, cfg) => PoseLandmarker.createFromOptions(fs, cfg),
+                {
+                  baseOptions: { modelAssetPath: urls.poseLandmarker },
+                  runningMode: 'VIDEO',
+                  numPoses: 1,
+                  minPoseDetectionConfidence: 0.45,
+                  minPosePresenceConfidence: 0.45,
+                  minTrackingConfidence: 0.45,
+                  outputSegmentationMasks: false,
+                }
+              )
+                .then((inst) => {
+                  this.poseLandmarker = inst;
+                })
+                .catch((e) =>
+                  this.initWarnings.push(`PoseLandmarker unavailable: ${e?.message || e}`)
+                )
+            );
+          }
+
           if (this.enableObjects) {
             mpTasks.push(
               createLocalFirst(
@@ -956,7 +1509,9 @@ export class VisionProctoringEngine {
 
     await Promise.all(parallelTasks);
 
-    const hasMediaPipe = Boolean(this.faceLandmarker || this.handLandmarker || this.objectDetector);
+    const hasMediaPipe = Boolean(
+      this.faceLandmarker || this.handLandmarker || this.poseLandmarker || this.objectDetector
+    );
     const hasOnnxYolo = Boolean(this.yoloxDetector.ready || this.yoloDetector.ready);
 
     if (hasOnnxYolo && hasMediaPipe) {
@@ -991,6 +1546,7 @@ export class VisionProctoringEngine {
     return {
       faceLandmarker: Boolean(this.faceLandmarker),
       handLandmarker: Boolean(this.handLandmarker),
+      poseLandmarker: Boolean(this.poseLandmarker),
       yoloxNano: Boolean(this.yoloxDetector.ready),
       efficientDet: Boolean(this.objectDetector),
       faceXNano: Boolean(this.faceXVerifier.ready),
@@ -1005,6 +1561,11 @@ export class VisionProctoringEngine {
         handLandmarker: {
           loaded: Boolean(this.handLandmarker),
           source: this._modelSources.handLandmarker,
+          license: 'Apache-2.0',
+        },
+        poseLandmarker: {
+          loaded: Boolean(this.poseLandmarker),
+          source: this._modelSources.poseLandmarker,
           license: 'Apache-2.0',
         },
         yoloxNano: {
@@ -1043,6 +1604,7 @@ export class VisionProctoringEngine {
       detectors: {
         faceLandmarker: models.faceLandmarker,
         handLandmarker: models.handLandmarker,
+        poseLandmarker: models.poseLandmarker,
         objectDetector: models.efficientDet,
         yoloOnnx: models.customYolo,
         yoloxNano: models.yoloxNano,
@@ -1481,10 +2043,24 @@ export class VisionProctoringEngine {
     return {
       faceLandmarker: Boolean(this.faceLandmarker),
       handLandmarker: Boolean(this.handLandmarker),
+      poseLandmarker: Boolean(this.poseLandmarker),
       yoloxNano: Boolean(this.yoloxDetector.ready),
       efficientDet: Boolean(this.objectDetector),
       faceXNano: Boolean(this.faceXVerifier.ready),
       miniFasNetV2: Boolean(this.miniFasNet.ready),
+    };
+  }
+
+  _defaultPoseResult(faceCount = 0) {
+    return {
+      detected: false,
+      landmarks: null,
+      visibilityMap: this.bodyTracker.createDefaultVisibilityMap(faceCount > 0),
+      missingParts: [],
+      activeWarnings: [],
+      postureAnomaly: false,
+      bodyVisibilityScore: faceCount > 0 ? 1 : 0,
+      shoulderTiltDeg: 0,
     };
   }
 
@@ -1535,6 +2111,7 @@ export class VisionProctoringEngine {
     const anyNeuralModelReady = Boolean(
       this.faceLandmarker ||
         this.handLandmarker ||
+        this.poseLandmarker ||
         this.objectDetector ||
         this.yoloxDetector.ready ||
         this.yoloDetector.ready ||
@@ -1639,8 +2216,32 @@ export class VisionProctoringEngine {
     }
     const hands = this._cachedHands;
 
-    // 3. YOLOX-Nano / Object Detection — governor-controlled adaptive stride (default every 3rd frame)
+    // 2b. Upper-Body Pose Landmarker & Out-of-Sight Coaching State Machine — governor-controlled stride
     const now = Date.now();
+    const poseStride = perfProfile.poseStride || handStride || 2;
+    if (this.poseLandmarker && (this._frameCounter === 1 || this._frameCounter % poseStride === 0)) {
+      this._cachedPoseLandmarks = this._detectPose(videoEl, frameTs);
+    }
+    let pose;
+    if (this.poseLandmarker) {
+      const evalPose = this.bodyTracker.evaluate({
+        poseLandmarks: this._cachedPoseLandmarks,
+        handCount: hands.count,
+        hands,
+        faceCount,
+        timestamp: now,
+      });
+      pose = {
+        ...evalPose,
+        landmarks: this._cachedPoseLandmarks,
+      };
+      this._cachedPose = pose;
+    } else {
+      pose = this._defaultPoseResult(faceCount);
+      this._cachedPose = pose;
+    }
+
+    // 3. YOLOX-Nano / Object Detection — governor-controlled adaptive stride (default every 3rd frame)
     const objectStride = perfProfile.objectStride || 3;
     if (this._frameCounter === 1 || this._frameCounter % objectStride === 0) {
       this._lastObjectDetectAt = now;
@@ -1730,6 +2331,7 @@ export class VisionProctoringEngine {
       biometric,
       lighting,
       hands,
+      pose,
       objects: this._cachedObjects,
       suppressedObjects: this._cachedSuppressedObjects,
       suppressedStaticCount: this._cachedSuppressedObjects.length,
@@ -1812,6 +2414,7 @@ export class VisionProctoringEngine {
       holdingObjectZone: false,
       offDesk: false,
       landmarks: [],
+      handedness: [],
     };
     if (!this.handLandmarker) return result;
 
@@ -1820,6 +2423,9 @@ export class VisionProctoringEngine {
       const handsList = handRes?.landmarks || [];
       result.count = handsList.length;
       result.landmarks = handsList;
+      result.handedness = (handRes?.handednesses || []).map(
+        (h) => h?.[0]?.categoryName || h?.[0]?.displayName || null
+      );
 
       for (const lm of handsList) {
         if (!lm || lm.length < 21) continue;
@@ -1861,6 +2467,32 @@ export class VisionProctoringEngine {
     }
 
     return result;
+  }
+
+  _detectPose(videoEl, frameTs) {
+    if (!this.poseLandmarker) return null;
+    try {
+      const poseRes = this.poseLandmarker.detectForVideo(videoEl, frameTs);
+      const firstPose = poseRes?.landmarks?.[0] || null;
+      const copied = Array.isArray(firstPose)
+        ? firstPose.map((pt) => ({
+            x: pt.x,
+            y: pt.y,
+            z: pt.z ?? 0,
+            visibility: pt.visibility ?? pt.presence ?? 1,
+          }))
+        : null;
+      if (poseRes && typeof poseRes.close === 'function') {
+        try {
+          poseRes.close();
+        } catch {
+          // Ignore mask release error
+        }
+      }
+      return copied;
+    } catch {
+      return null;
+    }
   }
 
   async _detectObjects(videoEl, frameTs, vidW, vidH) {
@@ -2078,7 +2710,9 @@ export class VisionProctoringEngine {
         holdingObjectZone: false,
         offDesk: false,
         landmarks: [],
+        handedness: [],
       },
+      pose: this._defaultPoseResult(facePresent ? 1 : 0),
       objects: [],
       suppressedObjects: [],
       suppressedStaticCount: 0,
@@ -2130,7 +2764,15 @@ export class VisionProctoringEngine {
         lowLightWarning: false,
         claheApplied: false,
       },
-      hands: { count: 0, nearEarOrFace: false, holdingObjectZone: false, offDesk: false, landmarks: [] },
+      hands: {
+        count: 0,
+        nearEarOrFace: false,
+        holdingObjectZone: false,
+        offDesk: false,
+        landmarks: [],
+        handedness: [],
+      },
+      pose: this._defaultPoseResult(0),
       objects: [],
       suppressedObjects: [],
       suppressedStaticCount: 0,
@@ -2149,20 +2791,153 @@ export class VisionProctoringEngine {
 
   /**
    * Draws crisp, restrained institutional HUD annotations onto the camera overlay canvas,
-   * including MiniFASNet liveness tag, FaceX match %, HOI highlight, and low-light indicator.
+   * including upper-body skeletal lines (forest emerald when visible, amber/crimson dashed
+   * indicators + missing-limb callout banner when out of sight), MiniFASNet liveness tag,
+   * FaceX match %, HOI highlight, and low-light indicator.
    */
-  drawOverlay(canvas, result) {
+  drawOverlay(canvas, result, { clear = true } = {}) {
     if (!canvas || !result) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const w = canvas.width;
     const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+    if (clear) {
+      ctx.clearRect(0, 0, w, h);
+    }
 
     const isSpoofAlert = result.liveness && result.liveness.isReal === false;
     const isIdDrift =
       result.biometric && result.biometric.enrolled && result.biometric.matched === false;
+
+    // 0. Upper-body pose skeleton (v6.0): shoulder-to-shoulder, shoulder-to-elbow, elbow-to-wrist
+    const pose = result.pose;
+    const poseLm = pose?.landmarks;
+    const vMap = pose?.visibilityMap || null;
+    const topPoseWarning = pose?.activeWarnings?.[0] || null;
+    const hasFormalPoseWarning = Boolean(
+      pose?.activeWarnings?.some((warn) => warn.tier === 'warning')
+    );
+
+    if (pose && (pose.detected || poseLm?.length >= 17 || pose.activeWarnings?.length)) {
+      const bones = [
+        {
+          aIdx: POSE_LANDMARK_INDICES.LEFT_SHOULDER,
+          bIdx: POSE_LANDMARK_INDICES.RIGHT_SHOULDER,
+          aKey: 'left_shoulder',
+          bKey: 'right_shoulder',
+        },
+        {
+          aIdx: POSE_LANDMARK_INDICES.LEFT_SHOULDER,
+          bIdx: POSE_LANDMARK_INDICES.LEFT_ELBOW,
+          aKey: 'left_shoulder',
+          bKey: 'left_arm_elbow',
+        },
+        {
+          aIdx: POSE_LANDMARK_INDICES.LEFT_ELBOW,
+          bIdx: POSE_LANDMARK_INDICES.LEFT_WRIST,
+          aKey: 'left_arm_elbow',
+          bKey: 'left_hand_wrist',
+        },
+        {
+          aIdx: POSE_LANDMARK_INDICES.RIGHT_SHOULDER,
+          bIdx: POSE_LANDMARK_INDICES.RIGHT_ELBOW,
+          aKey: 'right_shoulder',
+          bKey: 'right_arm_elbow',
+        },
+        {
+          aIdx: POSE_LANDMARK_INDICES.RIGHT_ELBOW,
+          bIdx: POSE_LANDMARK_INDICES.RIGHT_WRIST,
+          aKey: 'right_arm_elbow',
+          bKey: 'right_hand_wrist',
+        },
+      ];
+
+      const getJoint = (idx, key) => {
+        const pt = poseLm?.[idx] || vMap?.[key]?.point || null;
+        const visEntry = vMap?.[key];
+        const visible = visEntry ? Boolean(visEntry.visible) : Boolean(isPointFinite(pt));
+        const tier = visEntry?.tier || (visible ? 'ok' : 'tracking_gap');
+        return { pt, visible, tier };
+      };
+
+      const lSh = getJoint(POSE_LANDMARK_INDICES.LEFT_SHOULDER, 'left_shoulder');
+      const rSh = getJoint(POSE_LANDMARK_INDICES.RIGHT_SHOULDER, 'right_shoulder');
+      const shoulderMidX =
+        isPointFinite(lSh.pt) && isPointFinite(rSh.pt) ? (lSh.pt.x + rSh.pt.x) * 0.5 : 0.5;
+
+      for (const bone of bones) {
+        const a = getJoint(bone.aIdx, bone.aKey);
+        const b = getJoint(bone.bIdx, bone.bKey);
+
+        if (a.visible && b.visible && isPointFinite(a.pt) && isPointFinite(b.pt)) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.90)'; // Forest emerald
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(a.pt.x * w, a.pt.y * h);
+          ctx.lineTo(b.pt.x * w, b.pt.y * h);
+          ctx.stroke();
+          ctx.restore();
+        } else if (a.visible && !b.visible && isPointFinite(a.pt)) {
+          // Dashed amber/crimson edge indicator showing where arm/hand exited view
+          const isWarn = b.tier === 'warning' || hasFormalPoseWarning;
+          const dashColor = isWarn ? 'rgba(220, 38, 38, 0.92)' : 'rgba(217, 119, 6, 0.92)';
+
+          let tx;
+          let ty;
+          if (isPointFinite(b.pt)) {
+            tx = clamp(b.pt.x, 0.04, 0.96);
+            ty = clamp(b.pt.y, 0.04, 0.94);
+          } else {
+            const outward = a.pt.x >= shoulderMidX ? 0.08 : -0.08;
+            tx = clamp(a.pt.x + outward, 0.04, 0.96);
+            ty = clamp(a.pt.y + 0.22, 0.04, 0.94);
+          }
+
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = dashColor;
+          ctx.lineWidth = 2.1;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(a.pt.x * w, a.pt.y * h);
+          ctx.lineTo(tx * w, ty * h);
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(tx * w, ty * h, 5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Draw crisp forest-emerald joint markers for visible upper-body joints
+      const jointSpecs = [
+        { idx: POSE_LANDMARK_INDICES.LEFT_SHOULDER, key: 'left_shoulder' },
+        { idx: POSE_LANDMARK_INDICES.RIGHT_SHOULDER, key: 'right_shoulder' },
+        { idx: POSE_LANDMARK_INDICES.LEFT_ELBOW, key: 'left_arm_elbow' },
+        { idx: POSE_LANDMARK_INDICES.RIGHT_ELBOW, key: 'right_arm_elbow' },
+        { idx: POSE_LANDMARK_INDICES.LEFT_WRIST, key: 'left_hand_wrist' },
+        { idx: POSE_LANDMARK_INDICES.RIGHT_WRIST, key: 'right_hand_wrist' },
+      ];
+      for (const j of jointSpecs) {
+        const joint = getJoint(j.idx, j.key);
+        if (joint.visible && isPointFinite(joint.pt)) {
+          const jx = joint.pt.x * w;
+          const jy = joint.pt.y * h;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+          ctx.beginPath();
+          ctx.arc(jx, jy, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#34d399';
+          ctx.beginPath();
+          ctx.arc(jx, jy, 2.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
 
     // 1. Face bounding boxes (clean corner brackets)
     const faceColor =
@@ -2310,6 +3085,10 @@ export class VisionProctoringEngine {
       ? `OBJECT: ${result.objects[0].rawLabel.toUpperCase()}${
           (result.handObjectInteraction ?? 0) >= 0.3 ? ' [HOI]' : ''
         }`
+      : topPoseWarning
+      ? `${topPoseWarning.tier === 'warning' ? 'LIMB ALERT' : 'LIMB COACH'}: ${topPoseWarning.part
+          .replace(/_/g, ' ')
+          .toUpperCase()}`
       : result.gaze?.lookingAway
       ? `GAZE: ${result.gaze.direction.toUpperCase()}`
       : `OK · YAW ${result.headPose?.yaw ?? 0}°`;
@@ -2319,10 +3098,17 @@ export class VisionProctoringEngine {
     ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
     ctx.fillRect(8, 8, badgeW, 18);
     ctx.fillStyle =
-      !isSpoofAlert && result.faceCount === 1 && !result.objects?.length ? '#99f6e4' : '#fca5a5';
+      !isSpoofAlert &&
+      result.faceCount === 1 &&
+      !result.objects?.length &&
+      !hasFormalPoseWarning
+        ? topPoseWarning
+          ? '#fde68a'
+          : '#99f6e4'
+        : '#fca5a5';
     ctx.fillText(statusText, 15, 20);
 
-    // 5. Biometric, Liveness (MiniFASNet), HOI & Lighting HUD pills (top-right stack)
+    // 5. Biometric, Liveness (MiniFASNet), HOI, Pose & Lighting HUD pills (top-right stack)
     const rightPills = [];
     if (result.liveness && result.liveness.engine !== 'uninitialized') {
       const livePct = Math.round((result.liveness.liveConfidence ?? 1) * 100);
@@ -2341,6 +3127,32 @@ export class VisionProctoringEngine {
         fg: result.biometric.matched ? '#a7f3d0' : '#fde68a',
         bg: result.biometric.matched ? 'rgba(15, 23, 42, 0.78)' : 'rgba(146, 64, 14, 0.88)',
       });
+    }
+
+    if (pose?.detected || topPoseWarning) {
+      const visPct = Math.round((pose.bodyVisibilityScore ?? 1) * 100);
+      if (topPoseWarning) {
+        rightPills.push({
+          text: `POSE ${visPct}% · ${topPoseWarning.tier === 'warning' ? 'ALERT' : 'COACH'}`,
+          fg: topPoseWarning.tier === 'warning' ? '#fecaca' : '#fde68a',
+          bg:
+            topPoseWarning.tier === 'warning'
+              ? 'rgba(153, 27, 27, 0.90)'
+              : 'rgba(146, 64, 14, 0.88)',
+        });
+      } else if (pose.postureAnomaly) {
+        rightPills.push({
+          text: `POSTURE ${Math.round(pose.shoulderTiltDeg ?? 0)}°`,
+          fg: '#fde68a',
+          bg: 'rgba(146, 64, 14, 0.86)',
+        });
+      } else {
+        rightPills.push({
+          text: `POSE ${visPct}%`,
+          fg: '#a7f3d0',
+          bg: 'rgba(15, 23, 42, 0.78)',
+        });
+      }
     }
 
     if ((result.handObjectInteraction ?? 0) >= 0.3) {
@@ -2369,6 +3181,35 @@ export class VisionProctoringEngine {
       ctx.fillStyle = pill.fg;
       ctx.fillText(pill.text, px + 6, pillY + 11.5);
       pillY += 20;
+    }
+
+    // 6. Compact missing-limb callout banner at bottom of frame
+    if (topPoseWarning) {
+      const isFormal = topPoseWarning.tier === 'warning';
+      const prefix = isFormal ? 'WARNING · ' : 'COACHING · ';
+      const secText = `${(topPoseWarning.missingMs / 1000).toFixed(1)}s`;
+      const rawBanner = `${prefix}${topPoseWarning.message} (${secText})`;
+
+      ctx.save();
+      ctx.font = '600 9.5px "JetBrains Mono", monospace';
+      const maxTextW = Math.max(80, w - 28);
+      let bannerText = rawBanner;
+      while (bannerText.length > 18 && ctx.measureText(bannerText).width > maxTextW) {
+        bannerText = `${bannerText.slice(0, -4)}...`;
+      }
+      const bannerH = 22;
+      const bannerW = Math.min(w - 16, ctx.measureText(bannerText).width + 16);
+      const bx = Math.max(8, (w - bannerW) * 0.5);
+      const by = Math.max(30, h - bannerH - 8);
+
+      ctx.fillStyle = isFormal ? 'rgba(153, 27, 27, 0.92)' : 'rgba(146, 64, 14, 0.90)';
+      ctx.fillRect(bx, by, bannerW, bannerH);
+      ctx.strokeStyle = isFormal ? '#f87171' : '#fbbf24';
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(bx, by, bannerW, bannerH);
+      ctx.fillStyle = isFormal ? '#fef2f2' : '#fffbeb';
+      ctx.fillText(bannerText, bx + 8, by + 14.5);
+      ctx.restore();
     }
   }
 
@@ -2401,8 +3242,181 @@ export class VisionProctoringEngine {
     }
   }
 
+  /**
+   * Captures an institutional forensic evidence snapshot (v6.0):
+   * draws the live video frame onto an offscreen canvas (or generates a clean telemetry-stamped
+   * evidence canvas fallback if `videoEl` is null/synthetic/unready), overlays AI bounding boxes
+   * and upper-body limb skeleton via `drawOverlay`, stamps a dark institutional forensic footer
+   * bar (`"VeritasProctor Evidence · <ISO timestamp> · <alertLabel>"`), and returns a JPEG data URL.
+   */
+  captureAnnotatedSnapshot(
+    videoEl,
+    result = null,
+    { alertLabel = null, maxWidth = 480, quality = 0.70 } = {}
+  ) {
+    const safeQuality = clamp(Number(quality) || 0.70, 0.2, 0.95);
+    const safeMaxW = Math.max(160, Number(maxWidth) || 480);
+    const isoTimestamp = result?.timestamp || new Date().toISOString();
+    const derivedLabel =
+      alertLabel ||
+      result?.pose?.activeWarnings?.[0]?.code ||
+      result?.objects?.[0]?.label ||
+      (result?.faceCount === 0
+        ? 'No Face Detected'
+        : result?.faceCount > 1
+        ? `Multiple Faces (${result.faceCount})`
+        : 'Integrity Evidence Snapshot');
+
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return MINIMAL_FALLBACK_JPEG_DATA_URL;
+    }
+
+    const hasLiveVideo = Boolean(
+      videoEl &&
+        (videoEl.readyState === undefined || videoEl.readyState >= 2) &&
+        (videoEl.videoWidth || videoEl.width) > 0 &&
+        (videoEl.videoHeight || videoEl.height) > 0
+    );
+
+    const srcW = hasLiveVideo ? videoEl.videoWidth || videoEl.width : safeMaxW;
+    const srcH = hasLiveVideo ? videoEl.videoHeight || videoEl.height : Math.round(safeMaxW * 0.62);
+    const scale = Math.min(1, safeMaxW / srcW);
+    const outW = Math.max(160, Math.round(srcW * scale));
+    const vidH = Math.max(120, Math.round(srcH * scale));
+    const footerH = 26;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = vidH + footerH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return MINIMAL_FALLBACK_JPEG_DATA_URL;
+
+    // 1. Draw video frame OR clean institutional telemetry-stamped fallback canvas
+    let drewVideo = false;
+    if (hasLiveVideo) {
+      try {
+        ctx.drawImage(videoEl, 0, 0, outW, vidH);
+        drewVideo = true;
+      } catch {
+        drewVideo = false;
+      }
+    }
+
+    if (!drewVideo) {
+      const grad = ctx.createLinearGradient(0, 0, 0, vidH);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#1e293b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, outW, vidH);
+
+      // Subtle forensic reference grid
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
+      ctx.lineWidth = 1;
+      for (let gx = 40; gx < outW; gx += 40) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, vidH);
+        ctx.stroke();
+      }
+      for (let gy = 40; gy < vidH; gy += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(outW, gy);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.fillText('VERITASPROCTOR · TELEMETRY EVIDENCE CANVAS', 14, 42);
+
+      const summaryLines = [
+        `EVENT: ${derivedLabel}`,
+        `FACES: ${result?.faceCount ?? 0}   |   HANDS: ${result?.hands?.count ?? 0}   |   POSE VIS: ${Math.round(
+          (result?.pose?.bodyVisibilityScore ?? 0) * 100
+        )}%`,
+        `GAZE: ${result?.gaze?.direction || 'n/a'}   |   YAW: ${result?.headPose?.yaw ?? 0}°   |   PITCH: ${
+          result?.headPose?.pitch ?? 0
+        }°`,
+        `MISSING LIMBS: ${
+          result?.pose?.missingParts?.length ? result.pose.missingParts.join(', ') : 'none'
+        }`,
+        `OBJECTS: ${
+          result?.objects?.length
+            ? result.objects.map((o) => `${o.rawLabel} (${Math.round(o.confidence * 100)}%)`).join(', ')
+            : 'none'
+        }`,
+      ];
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '500 10px "JetBrains Mono", monospace';
+      let lineY = 66;
+      for (const line of summaryLines) {
+        ctx.fillText(line.slice(0, 68), 14, lineY);
+        lineY += 18;
+      }
+    }
+
+    // 2. Composite live AI bounding boxes + upper-body limb skeleton aligned strictly to video rect
+    if (result) {
+      const overlayCanvas = document.createElement('canvas');
+      overlayCanvas.width = outW;
+      overlayCanvas.height = vidH;
+      this.drawOverlay(overlayCanvas, result, { clear: true });
+      try {
+        ctx.drawImage(overlayCanvas, 0, 0);
+      } catch {
+        // Ignore mock canvas drawImage errors
+      }
+    }
+
+    // 3. Stamp dark institutional forensic footer bar
+    const footerY = vidH;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, footerY, outW, footerH);
+
+    ctx.fillStyle = '#0f766e';
+    ctx.fillRect(0, footerY, outW, 1.5);
+
+    const hasSevereAlert = Boolean(
+      result?.pose?.activeWarnings?.some((w) => w.tier === 'warning') ||
+        result?.objects?.length ||
+        result?.faceCount === 0 ||
+        (result?.faceCount ?? 0) > 1 ||
+        result?.liveness?.isReal === false
+    );
+    ctx.fillStyle = hasSevereAlert ? '#ef4444' : '#10b981';
+    ctx.beginPath();
+    ctx.arc(11, footerY + footerH * 0.5, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const footerRaw = `VeritasProctor Evidence · ${isoTimestamp} · ${derivedLabel}`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '600 9.5px "JetBrains Mono", monospace';
+    let footerText = footerRaw;
+    const maxFooterW = Math.max(80, outW - 26);
+    if (typeof ctx.measureText === 'function') {
+      while (footerText.length > 24 && ctx.measureText(footerText).width > maxFooterW) {
+        footerText = `${footerText.slice(0, -4)}...`;
+      }
+    }
+    ctx.fillText(footerText, 20, footerY + 16.5);
+
+    try {
+      const dataUrl = canvas.toDataURL('image/jpeg', safeQuality);
+      return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')
+        ? dataUrl
+        : MINIMAL_FALLBACK_JPEG_DATA_URL;
+    } catch {
+      return MINIMAL_FALLBACK_JPEG_DATA_URL;
+    }
+  }
+
   dispose() {
-    for (const inst of [this.faceLandmarker, this.handLandmarker, this.objectDetector]) {
+    for (const inst of [
+      this.faceLandmarker,
+      this.handLandmarker,
+      this.poseLandmarker,
+      this.objectDetector,
+    ]) {
       if (inst && typeof inst.close === 'function') {
         try {
           inst.close();
@@ -2413,7 +3427,10 @@ export class VisionProctoringEngine {
     }
     this.faceLandmarker = null;
     this.handLandmarker = null;
+    this.poseLandmarker = null;
     this.objectDetector = null;
+    this._cachedPoseLandmarks = null;
+    this.bodyTracker.reset();
     this.yoloDetector.dispose();
     this.yoloxDetector.dispose();
     this.faceXVerifier.dispose();

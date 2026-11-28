@@ -1,13 +1,15 @@
 {
   "name": "veritas-proctor-sentinel-desktop",
-  "version": "4.0.0",
+  "version": "6.0.0",
   "private": true,
   "type": "module",
-  "description": "VeritasProctor Sentinel Desktop — Native Cross-Platform Kiosk Browser & OS Threat Sentinel for Southern College MBA Proctored Assessments",
+  "description": "VeritasProctor Sentinel Secure Browser v6.0 — Native Cross-Platform Kiosk Browser, OS Threat Sentinel & Embedded Local AI Decision Engine for Southern College MBA Proctored Assessments",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "sentinel:scan": "node osSentinel.js",
+    "sentinel:preflight": "node osSentinel.js --preflight",
+    "sentinel:decision": "node localDecisionEngine.js",
     "build:win": "electron-builder --win nsis",
     "build:mac": "electron-builder --mac dmg",
     "build:linux": "electron-builder --linux AppImage",
@@ -27,6 +29,7 @@
       "main.js",
       "preload.js",
       "osSentinel.js",
+      "localDecisionEngine.js",
       "package.json",
       "README.md"
     ],

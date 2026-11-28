@@ -1050,7 +1050,7 @@ export default function AdminConsole({ navigate }) {
         >
           <Package size={15} /> Downloadable Add-Ons
           <span className="badge badge--gold mono" style={{ padding: '1px 6px', fontSize: '0.66rem' }}>
-            v4.0
+            v6.0
           </span>
         </button>
         <button
@@ -1787,12 +1787,12 @@ export default function AdminConsole({ navigate }) {
               </div>
               <h2>VeritasProctor Downloadable Add-Ons &amp; Attestation Center</h2>
               <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '820px' }}>
-                Standard MBA assessments run 100% inside the browser with zero installs. For high-stakes comprehensive exams, distribute the signed <strong>Browser Guard MV3 Extension</strong> and <strong>Sentinel Desktop Kiosk &amp; OS Agent</strong> directly from Southern College infrastructure to audit split-screen tabs, banned AI extensions, <code>setContentProtection</code>, and 53 OS overlay/Cluely process signatures.
+                Standard MBA assessments run 100% inside the browser with zero installs. For high-stakes comprehensive exams, distribute the signed <strong>Browser Guard MV3 Extension</strong> and <strong>Sentinel Desktop Secure Browser &amp; OS Agent (v6.0)</strong> directly from Southern College infrastructure — featuring an embedded 0.02 ms local decision model, Local LLM/RDP port scanner (<code>:11434</code>/<code>:1234</code>), focus-steal auditor, USB/HDMI hot-plug monitor, pre-flight kill-gate, strict origin allowlist, <code>setContentProtection</code>, and 53 stealth overlay/Cluely signatures.
               </p>
             </div>
             <div className="row-wrap" style={{ gap: '8px' }}>
               <span className="badge badge--clear mono">
-                v{downloadsInfo?.version || '4.0.0'} LIVE PKZIP
+                v{downloadsInfo?.desktopAgent?.version || '6.0.0'} LIVE PKZIP
               </span>
               <button
                 type="button"
@@ -1900,16 +1900,18 @@ export default function AdminConsole({ navigate }) {
               );
             })()}
 
-            {/* Card 2: Sentinel Desktop Kiosk & OS Agent */}
+            {/* Card 2: Sentinel Desktop Secure Browser & OS Agent (v6.0) */}
             {(() => {
               const desk = downloadsInfo?.desktopAgent || {};
               const deskCaps =
                 Array.isArray(desk.capabilities) && desk.capabilities.length > 0
                   ? desk.capabilities
                   : [
-                      'Electron setContentProtection OS-level anti-screen-capture & stealth overlay defense',
-                      '53 OS process & stealth AI overlay signatures (Cluely, InterviewCoder, OBS, TeamViewer, AnyDesk, Discord, VirtualBox/VMware)',
-                      'OS-level clipboard lock, fullscreen kiosk shortcut suppression & multi-display hardware check',
+                      'Embedded Lightweight Local Decision Model (12→16→4 Float32 MLP + deterministic hard rules executing locally in 0.02 ms)',
+                      'Local LLM & Remote-Desktop TCP Port Scanner (Ollama :11434, LM Studio :1234, vLLM :8000, RDP :3389, VNC :5900)',
+                      'Active Foreground Window Focus-Steal Auditor & USB/HDMI Capture-Card Hot-Plug Monitor',
+                      'Pre-Flight Environment Kill-Gate & Strict Southern College Origin Allowlist',
+                      'Electron setContentProtection anti-screen-capture, 53 OS/Cluely overlay signatures, clipboard lock & HMAC-SHA256 attestations',
                     ];
               const deskSteps =
                 Array.isArray(desk.installSteps) && desk.installSteps.length > 0
@@ -1917,7 +1919,7 @@ export default function AdminConsole({ navigate }) {
                   : [
                       'Download and extract veritas-proctor-sentinel-desktop.zip.',
                       'Open a terminal in the extracted folder and run `npm install && npm start`.',
-                      'Launch your Southern College MBA exam URL from Sentinel Kiosk.',
+                      'Launch your Southern College MBA exam URL from Sentinel Secure Browser.',
                     ];
               return (
                 <article className="surface-panel addon-card stack-md">
@@ -1928,11 +1930,11 @@ export default function AdminConsole({ navigate }) {
                         <span className="badge badge--gold mono">WINDOWS · MACOS · LINUX</span>
                       </div>
                       <h3 style={{ fontSize: '1.18rem' }}>
-                        {desk.name || 'VeritasProctor Sentinel Desktop Kiosk & OS Agent'}
+                        {desk.name || 'VeritasProctor Sentinel Secure Browser & OS Agent'}
                       </h3>
                     </div>
                     <span className={`badge mono ${desk.available !== false ? 'badge--clear' : 'badge--elevated'}`}>
-                      v{desk.version || '4.0.0'}
+                      v{desk.version || '6.0.0'}
                     </span>
                   </div>
 
@@ -1946,15 +1948,18 @@ export default function AdminConsole({ navigate }) {
                     {(desk.supportedPlatforms || ['Windows 10/11', 'macOS 13+', 'Linux']).map((plat) => (
                       <span key={plat} className="v3-pill mono">{plat}</span>
                     ))}
-                    <span className="v3-pill v3-pill--worker mono">setContentProtection</span>
-                    <span className="v3-pill v3-pill--gold mono">53 OS / Cluely Signatures</span>
+                    <span className="v3-pill v3-pill--worker mono">Local Decision Model</span>
+                    <span className="v3-pill v3-pill--gold mono">LLM/RDP Ports :11434/:1234</span>
+                    <span className="v3-pill mono">Focus-Steal Auditor</span>
+                    <span className="v3-pill mono">USB/HDMI Hot-Plug</span>
+                    <span className="v3-pill v3-pill--clear mono">Pre-Flight Kill-Gate</span>
                     <span className="v3-pill mono">
-                      <Lock size={10} /> Clipboard Lock
+                      <Lock size={10} /> Strict Origin Allowlist
                     </span>
                   </div>
 
                   <div className="stack-sm">
-                    <span className="form-label">Capabilities &amp; OS-Level Defense Matrix</span>
+                    <span className="form-label">Capabilities &amp; OS-Level Defense Matrix (v6.0)</span>
                     <ul className="addon-cap-list">
                       {deskCaps.map((cap, i) => (
                         <li key={i}>{cap}</li>

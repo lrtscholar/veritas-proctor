@@ -44,6 +44,10 @@ import {
   FileEdit,
   Award,
   Save,
+  Hand,
+  Film,
+  ZoomIn,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   TEMPORAL_RISK_CLASSES,
@@ -142,18 +146,44 @@ function formatZScore(z) {
   return `${val >= 0 ? '+' : ''}${val.toFixed(2)}σ`;
 }
 
+function formatBytesCompact(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getInitialUrlParams() {
+  if (typeof window === 'undefined') return { tab: 'fleet', sessionId: '' };
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const sid = params.get('sessionId') || params.get('session') || '';
+    const tabParam = params.get('tab') || (sid ? 'forensic' : 'fleet');
+    const validTab = ['fleet', 'forensic', 'psychometrics'].includes(tabParam)
+      ? tabParam
+      : 'fleet';
+    return { tab: validTab, sessionId: sid };
+  } catch {
+    return { tab: 'fleet', sessionId: '' };
+  }
+}
+
 export default function ProctorDashboard({ currentUser }) {
-  const [activeTab, setActiveTab] = useState('fleet'); // 'fleet' | 'forensic' | 'psychometrics'
+  const initialParams = getInitialUrlParams();
+  const [activeTab, setActiveTab] = useState(initialParams.tab); // 'fleet' | 'forensic' | 'psychometrics'
   const [sessions, setSessions] = useState([]);
   const [exams, setExams] = useState([]);
   const [loading, setLoading] = useState(true);
   const [fleetFilter, setFleetFilter] = useState('all'); // 'all' | 'active' | 'flagged' | 'submitted'
   const [wsConnected, setWsConnected] = useState(false);
 
-  // Live frames, TCN 30s attention telemetry & real-time overlays keyed by sessionId
+  // Live frames, TCN 30s attention telemetry, real-time questionable snapshots & overlays keyed by sessionId
   const [liveFrames, setLiveFrames] = useState({});
   const [liveTcn, setLiveTcn] = useState({});
   const [liveAlerts, setLiveAlerts] = useState([]);
+  const [liveSnapshots, setLiveSnapshots] = useState([]);
+  const [lightboxSnap, setLightboxSnap] = useState(null);
 
   // Live Pop-In Chat & WebRTC Video Call state
   const [chatSession, setChatSession] = useState(null);
@@ -163,9 +193,18 @@ export default function ProctorDashboard({ currentUser }) {
   const [webrtcCall, setWebrtcCall] = useState(null); // { callId, session, status, remoteStream, localStream, muted, statusMessage, hardwareNotice }
 
   // Tab 2: Forensic Inspector state
-  const [selectedSessionId, setSelectedSessionId] = useState('');
+  const [selectedSessionId, setSelectedSessionId] = useState(initialParams.sessionId);
   const [dossierDetail, setDossierDetail] = useState(null);
   const [dossierLoading, setDossierLoading] = useState(false);
+  const [sessionMedia, setSessionMedia] = useState({
+    sessionId: null,
+    clips: [],
+    snapshots: [],
+    totalSizeBytes: 0,
+    totalDurationSec: 0,
+  });
+  const [mediaLoading, setMediaLoading] = useState(false);
+  const [activeClipId, setActiveClipId] = useState('');
   const [behavioralReport, setBehavioralReport] = useState(null);
   const [behavioralLoading, setBehavioralLoading] = useState(false);
   const [chainVerification, setChainVerification] = useState(null);
@@ -184,7 +223,8 @@ export default function ProctorDashboard({ currentUser }) {
 
   const socketRef = useRef(null);
   const chatSessionRef = useRef(null);
-  const selectedSessionIdRef = useRef('');
+  const selectedSessionIdRef = useRef(initialParams.sessionId);
+  const seededSnapHydratedRef = useRef(false);
   const rtcPcRef = useRef(null);
   const rtcLocalStreamRef = useRef(null);
   const rtcCallRef = useRef(null);
@@ -263,10 +303,86 @@ export default function ProctorDashboard({ currentUser }) {
         if (prev || examList.length === 0) return prev;
         return examList[0].id;
       });
+
+      // Hydrate initial Live Fleet snapshot ribbon from flagship flagged sessions once on mount
+      if (!seededSnapHydratedRef.current && sessList.length > 0) {
+        seededSnapHydratedRef.current = true;
+        const candidateTargets = sessList
+          .filter(
+            (s) =>
+              s.id === 'elena-640-demo' ||
+              s.riskLevel === 'HIGH' ||
+              s.riskLevel === 'CRITICAL' ||
+              s.status === 'in_progress'
+          )
+          .slice(0, 3);
+        const mediaChecks = await Promise.allSettled(
+          candidateTargets.map((s) => api.get(`/api/sessions/${encodeURIComponent(s.id)}/media`))
+        );
+        const hydratedSnaps = [];
+        for (const r of mediaChecks) {
+          if (r.status === 'fulfilled' && Array.isArray(r.value?.snapshots)) {
+            for (const snap of r.value.snapshots) {
+              hydratedSnaps.push({
+                ...snap,
+                sessionId: snap.sessionId || r.value.sessionId,
+                live: false,
+              });
+            }
+          }
+        }
+        if (hydratedSnaps.length > 0) {
+          hydratedSnaps.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+          setLiveSnapshots((prev) => {
+            const merged = [...prev];
+            for (const item of hydratedSnaps) {
+              const dup = merged.some(
+                (m) =>
+                  (item.eventId && m.eventId === item.eventId) ||
+                  (m.sessionId === item.sessionId && m.timestamp === item.timestamp && m.eventType === item.eventType)
+              );
+              if (!dup) merged.push(item);
+            }
+            return merged.slice(0, 16);
+          });
+        }
+      }
     } catch {
       // ignore
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  // Fetch v6.0 Recorded Video Clips & Real-Time Annotated Evidence Snapshots
+  const loadSessionMedia = useCallback(async (sid, { silent = false } = {}) => {
+    if (!sid) {
+      setSessionMedia({ sessionId: null, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+      setActiveClipId('');
+      return;
+    }
+    if (!silent) setMediaLoading(true);
+    try {
+      const media = await api.get(`/api/sessions/${encodeURIComponent(sid)}/media`);
+      const clips = Array.isArray(media?.clips) ? media.clips : [];
+      const snapshots = Array.isArray(media?.snapshots) ? media.snapshots : [];
+      setSessionMedia({
+        sessionId: media?.sessionId || sid,
+        clips,
+        snapshots,
+        totalSizeBytes: Number(media?.totalSizeBytes || 0),
+        totalDurationSec: Number(media?.totalDurationSec || 0),
+      });
+      setActiveClipId((prev) =>
+        prev && clips.some((c) => c.id === prev) ? prev : clips[0]?.id || ''
+      );
+    } catch {
+      if (!silent) {
+        setSessionMedia({ sessionId: sid, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+        setActiveClipId('');
+      }
+    } finally {
+      if (!silent) setMediaLoading(false);
     }
   }, []);
 
@@ -686,6 +802,67 @@ export default function ProctorDashboard({ currentUser }) {
       }
     });
 
+    // v6.0 Real-Time Questionable Evidence Snapshot Feed & Recorded Video Clip Stream
+    ws.on('questionable_snapshot', (payload, raw) => {
+      const sid = raw?.sessionId || payload?.sessionId;
+      if (!sid || !payload?.snapshotData) return;
+      const incoming = {
+        eventId: payload.eventId || payload.id || `snap-${Date.now()}`,
+        sessionId: sid,
+        eventType: payload.eventType || 'questionable_snapshot',
+        severity: String(payload.severity || 'medium').toLowerCase(),
+        source: payload.source || 'primary_cam',
+        description: payload.description || 'Real-time annotated integrity evidence snapshot captured.',
+        disposition: payload.disposition || 'unreviewed',
+        timestamp: payload.timestamp || raw?.timestamp || new Date().toISOString(),
+        snapshotData: payload.snapshotData,
+        live: true,
+      };
+      setLiveSnapshots((prev) => {
+        const filtered = prev.filter(
+          (item) => !(incoming.eventId && item.eventId === incoming.eventId)
+        );
+        return [incoming, ...filtered].slice(0, 16);
+      });
+      if (selectedSessionIdRef.current === sid) {
+        loadSessionMedia(sid, { silent: true });
+      }
+    });
+
+    ws.on('media_clip_uploaded', (payload, raw) => {
+      const sid = raw?.sessionId || payload?.clip?.sessionId;
+      if (!sid) return;
+      const clip = payload?.clip || {};
+      setLiveAlerts((prev) => [
+        {
+          id: `clip-${clip.id || Date.now()}`,
+          sessionId: sid,
+          severity: clip.clipType === 'incident_clip' ? 'high' : 'info',
+          description: `Recorded ${clip.clipType === 'incident_clip' ? 'incident video clip' : 'session segment'} (${clip.durationSec ?? 0}s · ${formatBytesCompact(clip.sizeBytes)})${clip.reason ? ` — ${clip.reason}` : ''}`,
+          timestamp: clip.createdAt || raw?.timestamp || new Date().toISOString(),
+        },
+        ...prev,
+      ].slice(0, 8));
+      if (selectedSessionIdRef.current === sid) {
+        loadSessionMedia(sid, { silent: true });
+      }
+    });
+
+    ws.on('body_part_warning', (payload, raw) => {
+      const sid = raw?.sessionId;
+      if (!sid) return;
+      setLiveAlerts((prev) => [
+        {
+          id: `bpw-${Date.now()}`,
+          sessionId: sid,
+          severity: 'medium',
+          description: `Body-visibility warning dispatched: ${payload?.message || 'Keep arms and hands visible.'}`,
+          timestamp: raw?.timestamp || new Date().toISOString(),
+        },
+        ...prev,
+      ].slice(0, 8));
+    });
+
     ws.connect();
     socketRef.current = ws;
     return () => {
@@ -693,7 +870,7 @@ export default function ProctorDashboard({ currentUser }) {
       ws.close();
       socketRef.current = null;
     };
-  }, [cleanupProctorWebrtc, loadSessionsAndExams, loadBehavioralReport]);
+  }, [cleanupProctorWebrtc, loadSessionsAndExams, loadBehavioralReport, loadSessionMedia]);
 
   // Verify Cryptographic SHA-256 + HMAC-SHA256 Audit Chain (v3.0)
   const verifyAuditChain = useCallback(async (sid) => {
@@ -720,6 +897,7 @@ export default function ProctorDashboard({ currentUser }) {
           api.get(`/api/sessions/${encodeURIComponent(sid)}`),
           verifyAuditChain(sid),
           loadBehavioralReport(sid),
+          loadSessionMedia(sid),
         ]);
         setDossierDetail(res);
         const sess = res?.session || res;
@@ -757,17 +935,20 @@ export default function ProctorDashboard({ currentUser }) {
         setDossierLoading(false);
       }
     },
-    [verifyAuditChain, loadBehavioralReport]
+    [verifyAuditChain, loadBehavioralReport, loadSessionMedia]
   );
 
-  // Automatically fetch behavioral report whenever selectedSessionId changes
+  // Automatically fetch behavioral report & session media whenever selectedSessionId changes
   useEffect(() => {
     if (selectedSessionId) {
       loadBehavioralReport(selectedSessionId);
+      loadSessionMedia(selectedSessionId);
     } else {
       setBehavioralReport(null);
+      setSessionMedia({ sessionId: null, clips: [], snapshots: [], totalSizeBytes: 0, totalDurationSec: 0 });
+      setActiveClipId('');
     }
-  }, [selectedSessionId, loadBehavioralReport]);
+  }, [selectedSessionId, loadBehavioralReport, loadSessionMedia]);
 
   useEffect(() => {
     if (activeTab === 'forensic' && selectedSessionId) {
@@ -843,6 +1024,30 @@ export default function ProctorDashboard({ currentUser }) {
       setActionFeedback(`Dispatched ${action.toUpperCase()} to ${sess.user?.name || sess.id}`);
     } catch (err) {
       setActionFeedback(`Action error: ${err?.message || 'failed'}`);
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  // v6.0 One-Click Proctor Action: Warn Candidate to Keep Arms & Hands Visible
+  const handleQuickBodyVisibilityWarn = async (targetSessionId, studentLabel = '') => {
+    if (!targetSessionId) return;
+    const proctorName = currentUser?.name || 'Dr. Arthur Reynolds';
+    setActionBusy(`${targetSessionId}:body_warn`);
+    setActionFeedback('');
+    try {
+      await api.post(`/api/sessions/${encodeURIComponent(targetSessionId)}/proctor-action`, {
+        action: 'warn',
+        warningCategory: 'body_visibility',
+        message:
+          'Your arms or hands moved out of camera view. Please keep both hands visibly on your workspace.',
+        proctorName,
+      });
+      setActionFeedback(
+        `Dispatched "Keep Arms Visible" framing warning to ${studentLabel || targetSessionId.slice(0, 10)}.`
+      );
+    } catch (err) {
+      setActionFeedback(`Warning error: ${err?.message || 'failed'}`);
     } finally {
       setActionBusy(null);
     }
@@ -1042,6 +1247,7 @@ export default function ProctorDashboard({ currentUser }) {
 
   // Forensic Actions
   const handleEventDisposition = async (eventId, disposition) => {
+    if (!eventId) return;
     try {
       await api.patch(`/api/events/${encodeURIComponent(eventId)}/disposition`, { disposition });
       setDossierDetail((prev) => {
@@ -1053,6 +1259,18 @@ export default function ProctorDashboard({ currentUser }) {
           ),
         };
       });
+      setSessionMedia((prev) => ({
+        ...prev,
+        snapshots: (prev.snapshots || []).map((snap) =>
+          snap.eventId === eventId ? { ...snap, disposition } : snap
+        ),
+      }));
+      setLiveSnapshots((prev) =>
+        prev.map((snap) => (snap.eventId === eventId ? { ...snap, disposition } : snap))
+      );
+      setLightboxSnap((prev) =>
+        prev && prev.eventId === eventId ? { ...prev, disposition } : prev
+      );
     } catch {
       // ignore
     }
@@ -1394,6 +1612,114 @@ export default function ProctorDashboard({ currentUser }) {
          ===================================================================== */}
       {activeTab === 'fleet' && (
         <div className="stack-md">
+          {/* v6.0 Real-Time Questionable Evidence Snapshot Feed Strip */}
+          <section
+            className="surface-panel surface-panel--compact snapshot-feed-panel stack-sm"
+            aria-label="Real-Time Questionable Evidence Snapshot Feed"
+          >
+            <div className="row-between">
+              <div className="row" style={{ gap: '8px' }}>
+                <ImageIcon size={16} color="var(--accent-navy)" />
+                <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                  Real-Time Questionable Evidence Snapshot Feed
+                </strong>
+                <span className="badge badge--navy mono">
+                  {liveSnapshots.length} Capture{liveSnapshots.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <span className="text-xs text-muted">
+                Annotated AI snapshots streamed on high/critical alerts &amp; out-of-sight limb warnings (click any image to zoom)
+              </span>
+            </div>
+
+            {liveSnapshots.length === 0 ? (
+              <div className="text-xs text-muted" style={{ padding: '6px 2px' }}>
+                Listening for real-time annotated evidence snapshots across active examination sessions...
+              </div>
+            ) : (
+              <div className="snapshot-feed-ribbon">
+                {liveSnapshots.map((snap, idx) => {
+                  const matchedSess = sessions.find((s) => s.id === snap.sessionId);
+                  const studentName = matchedSess?.user?.name || snap.sessionId?.slice(0, 12) || 'Candidate';
+                  const examCode = matchedSess?.exam?.code || 'MBA';
+                  const sev = String(snap.severity || 'medium').toLowerCase();
+                  return (
+                    <article
+                      key={`${snap.eventId || snap.timestamp}-${idx}`}
+                      className={`snapshot-feed-card snapshot-feed-card--${sev}`}
+                    >
+                      <button
+                        type="button"
+                        className="snapshot-feed-thumb-btn"
+                        onClick={() =>
+                          setLightboxSnap({
+                            ...snap,
+                            studentName,
+                            examCode,
+                          })
+                        }
+                        aria-label={`Zoom annotated evidence snapshot for ${studentName}`}
+                      >
+                        <img
+                          src={snap.snapshotData}
+                          alt={`Annotated evidence snapshot: ${snap.eventType}`}
+                          className="snapshot-feed-thumb"
+                        />
+                        <span className="snapshot-zoom-pill mono">
+                          <ZoomIn size={11} /> Zoom
+                        </span>
+                        {snap.live && (
+                          <span className="snapshot-live-pill mono">LIVE</span>
+                        )}
+                      </button>
+
+                      <div className="snapshot-feed-body stack-sm" style={{ gap: '5px' }}>
+                        <div className="row-between" style={{ gap: '6px' }}>
+                          <span className={severityBadge(sev)} style={{ fontSize: '0.62rem', padding: '1px 6px' }}>
+                            {sev.toUpperCase()}
+                          </span>
+                          <span className="mono text-xs text-muted">
+                            {snap.timestamp ? new Date(snap.timestamp).toLocaleTimeString() : '—'}
+                          </span>
+                        </div>
+
+                        <div className="text-xs" style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+                          {studentName} <span className="mono text-muted">· {examCode}</span>
+                        </div>
+
+                        <div className="snapshot-feed-desc text-xs text-muted" title={snap.description}>
+                          {snap.description || snap.eventType}
+                        </div>
+
+                        <div className="row-wrap" style={{ gap: '5px', marginTop: 'auto' }}>
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--xs"
+                            disabled={actionBusy === `${snap.sessionId}:body_warn`}
+                            onClick={() => handleQuickBodyVisibilityWarn(snap.sessionId, studentName)}
+                            title="Send instant body-visibility warning asking candidate to keep arms & hands visible"
+                          >
+                            <Hand size={11} /> Warn: Keep Arms Visible
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--xs"
+                            onClick={() => {
+                              setSelectedSessionId(snap.sessionId);
+                              setActiveTab('forensic');
+                            }}
+                          >
+                            <FileSearch size={11} /> Inspect
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
           {liveAlerts.length > 0 && (
             <div className="callout callout--warn" style={{ flexDirection: 'column', gap: '6px' }}>
               <strong className="text-xs" style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -2009,6 +2335,307 @@ export default function ProctorDashboard({ currentUser }) {
                   );
                 })()}
               </section>
+
+              {/* v6.0 Recorded Incident Video & Annotated Snapshot Review (Synchronized HTML5 Video Reviewer) */}
+              {(() => {
+                const clips = sessionMedia.clips || [];
+                const snapshots = sessionMedia.snapshots || [];
+                const activeClip = clips.find((c) => c.id === activeClipId) || clips[0] || null;
+                return (
+                  <section
+                    className="surface-panel surface-panel--accent-top stack-md"
+                    aria-label="Recorded Incident Video and Annotated Snapshot Review"
+                  >
+                    <div className="row-between">
+                      <div>
+                        <div className="page-eyebrow">
+                          v6.0 Synchronized Forensic Media · HTTP 206 Range Streaming &amp; Annotated Evidence
+                        </div>
+                        <h3>Recorded Incident Video &amp; Annotated Snapshot Review</h3>
+                        <p className="text-xs text-muted" style={{ marginTop: '3px' }}>
+                          Review SHA-256 verified pre-/post-incident WebM video clips alongside real-time annotated AI evidence snapshots with one-click false-positive triage.
+                        </p>
+                      </div>
+                      <div className="row-wrap no-print" style={{ gap: '8px' }}>
+                        <span className="badge badge--navy mono">
+                          <Film size={12} /> {clips.length} Clip{clips.length === 1 ? '' : 's'}
+                          {sessionMedia.totalDurationSec > 0
+                            ? ` · ${formatCompactDurationSec(sessionMedia.totalDurationSec)}`
+                            : ''}
+                          {sessionMedia.totalSizeBytes > 0
+                            ? ` · ${formatBytesCompact(sessionMedia.totalSizeBytes)}`
+                            : ''}
+                        </span>
+                        <span className="badge badge--gold mono">
+                          <ImageIcon size={12} /> {snapshots.length} Snapshot{snapshots.length === 1 ? '' : 's'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--sm"
+                          onClick={() => loadSessionMedia(dossierSession.id)}
+                          disabled={mediaLoading}
+                        >
+                          <RefreshCw size={13} /> {mediaLoading ? 'Loading Media...' : 'Refresh Media'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="forensic-media-grid">
+                      {/* Left: HTML5 Synchronized Video Player + Clip Selector List */}
+                      <div className="stack-md">
+                        <div className="row-between">
+                          <span className="form-label">HTML5 Synchronized Video Player (HTTP 206 Seekable)</span>
+                          {activeClip && (
+                            <a
+                              href={activeClip.streamUrl}
+                              download={`${activeClip.id}.webm`}
+                              className="btn btn--secondary btn--xs no-print"
+                            >
+                              <Download size={12} /> Download Clip
+                            </a>
+                          )}
+                        </div>
+
+                        {activeClip ? (
+                          <div className="forensic-video-shell stack-sm">
+                            <div className="forensic-video-stage">
+                              <video
+                                key={activeClip.id}
+                                controls
+                                preload="metadata"
+                                src={activeClip.streamUrl}
+                                className="forensic-video-player"
+                              />
+                            </div>
+                            <div className="forensic-video-meta">
+                              <div className="row-between" style={{ gap: '8px' }}>
+                                <div className="row-wrap" style={{ gap: '6px' }}>
+                                  <span
+                                    className={`badge mono ${
+                                      activeClip.clipType === 'incident_clip'
+                                        ? 'badge--high'
+                                        : 'badge--navy'
+                                    }`}
+                                  >
+                                    {String(activeClip.clipType || 'incident_clip').replace(/_/g, ' ').toUpperCase()}
+                                  </span>
+                                  <span className="v3-pill mono">{activeClip.source || 'primary_cam'}</span>
+                                  <span className="v3-pill mono">
+                                    Duration: {activeClip.durationSec ?? 0}s
+                                  </span>
+                                  {activeClip.startOffsetSec != null && (
+                                    <span className="v3-pill mono">
+                                      Offset: +{formatCompactDurationSec(activeClip.startOffsetSec)}
+                                    </span>
+                                  )}
+                                  <span className="v3-pill mono">
+                                    {formatBytesCompact(activeClip.sizeBytes)}
+                                  </span>
+                                </div>
+                                <span
+                                  className="mono text-xs text-muted"
+                                  title={`Full SHA-256 Digest: ${activeClip.sha256Hash || 'n/a'}`}
+                                >
+                                  SHA-256: {truncateHash(activeClip.sha256Hash)}
+                                </span>
+                              </div>
+                              {activeClip.reason && (
+                                <p className="text-xs" style={{ color: 'var(--ink-body)', marginTop: '6px' }}>
+                                  <strong>Trigger Reason:</strong> {activeClip.reason}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="forensic-video-empty">
+                            <Film size={24} color="var(--ink-muted)" />
+                            <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                              No Recorded Video Clips Uploaded for This Session Yet
+                            </strong>
+                            <p className="text-xs text-muted" style={{ maxWidth: '420px', lineHeight: 1.5 }}>
+                              Active exams buffer a rolling 30-second WebM window via <code>ExamVideoRecorder</code> and automatically upload incident clips on medium/high/critical alerts or via Red-Team Eval&rsquo;s <em>Simulate Arm Out-of-Sight + Evidence Snapshot &amp; Clip</em>.
+                            </p>
+                          </div>
+                        )}
+
+                        {clips.length > 0 && (
+                          <div className="stack-sm">
+                            <span className="form-label">Recorded Clips ({clips.length})</span>
+                            <div className="forensic-clip-list">
+                              {clips.map((clip, cIdx) => {
+                                const isActive = activeClip?.id === clip.id;
+                                return (
+                                  <button
+                                    key={clip.id}
+                                    type="button"
+                                    className={`forensic-clip-item ${
+                                      isActive ? 'forensic-clip-item--active' : ''
+                                    }`}
+                                    onClick={() => setActiveClipId(clip.id)}
+                                  >
+                                    <div className="row-between" style={{ width: '100%', gap: '8px' }}>
+                                      <div className="row-wrap" style={{ gap: '6px' }}>
+                                        <span className="mono text-xs" style={{ fontWeight: 700 }}>
+                                          #{cIdx + 1}
+                                        </span>
+                                        <span
+                                          className={`badge mono ${
+                                            clip.clipType === 'incident_clip'
+                                              ? 'badge--high'
+                                              : 'badge--navy'
+                                          }`}
+                                          style={{ fontSize: '0.62rem', padding: '1px 6px' }}
+                                        >
+                                          {String(clip.clipType || 'clip').replace(/_/g, ' ').toUpperCase()}
+                                        </span>
+                                        <span className="mono text-xs text-muted">
+                                          {clip.durationSec ?? 0}s · {formatBytesCompact(clip.sizeBytes)}
+                                        </span>
+                                      </div>
+                                      <span className="mono text-xs text-muted" title={clip.sha256Hash || ''}>
+                                        {String(clip.sha256Hash || '').slice(0, 10)}…
+                                      </span>
+                                    </div>
+                                    <div className="text-xs text-muted" style={{ textAlign: 'left', marginTop: '3px' }}>
+                                      {clip.reason || 'Recorded examination evidence clip'}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Real-Time Annotated Evidence Snapshot Gallery */}
+                      <div className="stack-md">
+                        <div className="row-between">
+                          <span className="form-label">
+                            Real-Time Annotated Evidence Snapshot Gallery ({snapshots.length})
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--xs no-print"
+                            disabled={actionBusy === `${dossierSession.id}:body_warn`}
+                            onClick={() =>
+                              handleQuickBodyVisibilityWarn(dossierSession.id, dossierUser?.name)
+                            }
+                          >
+                            <Hand size={12} /> Warn: Keep Arms Visible
+                          </button>
+                        </div>
+
+                        {snapshots.length === 0 ? (
+                          <div className="callout text-xs text-muted">
+                            No annotated evidence snapshots have been captured for this session yet.
+                          </div>
+                        ) : (
+                          <div className="forensic-snapshot-grid">
+                            {snapshots.map((snap, sIdx) => {
+                              const sev = String(snap.severity || 'medium').toLowerCase();
+                              const disp = snap.disposition || 'unreviewed';
+                              return (
+                                <article
+                                  key={`${snap.eventId || snap.timestamp}-${sIdx}`}
+                                  className="forensic-snapshot-card"
+                                >
+                                  <button
+                                    type="button"
+                                    className="forensic-snapshot-img-btn"
+                                    onClick={() =>
+                                      setLightboxSnap({
+                                        ...snap,
+                                        studentName: dossierUser?.name || 'MBA Candidate',
+                                        examCode: dossierExam?.code || 'MBA',
+                                      })
+                                    }
+                                    aria-label={`Inspect annotated snapshot for ${snap.eventType}`}
+                                  >
+                                    <img
+                                      src={snap.snapshotData}
+                                      alt={`Annotated snapshot for ${snap.eventType}`}
+                                      className="forensic-snapshot-img"
+                                    />
+                                    <span className="snapshot-zoom-pill mono">
+                                      <ZoomIn size={11} /> Zoom
+                                    </span>
+                                  </button>
+
+                                  <div className="forensic-snapshot-body stack-sm" style={{ gap: '6px' }}>
+                                    <div className="row-between" style={{ gap: '6px' }}>
+                                      <span
+                                        className={severityBadge(sev)}
+                                        style={{ fontSize: '0.62rem', padding: '1px 6px' }}
+                                      >
+                                        {sev.toUpperCase()}
+                                      </span>
+                                      <span className="mono text-xs text-muted">
+                                        {snap.timestamp
+                                          ? new Date(snap.timestamp).toLocaleTimeString()
+                                          : '—'}
+                                      </span>
+                                    </div>
+
+                                    <div
+                                      className="mono text-xs"
+                                      style={{ fontWeight: 600, color: 'var(--ink-primary)' }}
+                                    >
+                                      {snap.eventType}
+                                    </div>
+
+                                    <p className="text-xs text-muted forensic-snapshot-desc" title={snap.description}>
+                                      {snap.description}
+                                    </p>
+
+                                    <div className="row-between no-print" style={{ gap: '6px', marginTop: 'auto' }}>
+                                      <span
+                                        className={`badge ${
+                                          disp === 'dismissed_fp'
+                                            ? 'badge--clear'
+                                            : disp === 'confirmed'
+                                            ? 'badge--high'
+                                            : ''
+                                        }`}
+                                        style={{ fontSize: '0.62rem', padding: '1px 6px' }}
+                                      >
+                                        {disp === 'dismissed_fp'
+                                          ? 'Dismissed FP'
+                                          : disp === 'confirmed'
+                                          ? 'Confirmed'
+                                          : 'Unreviewed'}
+                                      </span>
+                                      <div className="row" style={{ gap: '4px' }}>
+                                        <button
+                                          type="button"
+                                          className="btn btn--clear-outline btn--xs"
+                                          onClick={() =>
+                                            handleEventDisposition(snap.eventId, 'dismissed_fp')
+                                          }
+                                        >
+                                          Dismiss FP
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn--danger-outline btn--xs"
+                                          onClick={() =>
+                                            handleEventDisposition(snap.eventId, 'confirmed')
+                                          }
+                                        >
+                                          Confirm
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* v5.0 MBA Responses, Essay Authorship Forensics & Faculty Rubric Grader */}
               {(() => {
@@ -3341,11 +3968,32 @@ export default function ProctorDashboard({ currentUser }) {
                           </div>
 
                           {ev.snapshotData && (
-                            <img
-                              src={ev.snapshotData}
-                              alt={`Evidence snapshot for ${ev.eventType}`}
-                              className="timeline-thumb"
-                            />
+                            <button
+                              type="button"
+                              className="timeline-thumb-btn"
+                              onClick={() =>
+                                setLightboxSnap({
+                                  eventId: ev.id,
+                                  sessionId: dossierSession.id,
+                                  eventType: ev.eventType || ev.event_type,
+                                  severity: ev.severity,
+                                  source: ev.source,
+                                  description: ev.description,
+                                  disposition: ev.disposition,
+                                  timestamp: ev.timestamp,
+                                  snapshotData: ev.snapshotData,
+                                  studentName: dossierUser?.name || 'MBA Candidate',
+                                  examCode: dossierExam?.code || 'MBA',
+                                })
+                              }
+                              aria-label={`Zoom evidence snapshot for ${ev.eventType}`}
+                            >
+                              <img
+                                src={ev.snapshotData}
+                                alt={`Evidence snapshot for ${ev.eventType}`}
+                                className="timeline-thumb"
+                              />
+                            </button>
                           )}
                         </div>
                       );
@@ -3656,6 +4304,127 @@ export default function ProctorDashboard({ currentUser }) {
               <button type="button" className="btn btn--danger" onClick={handleHangupProctorWebrtc}>
                 <PhoneOff size={15} /> Hang Up Pop-In
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v6.0 Annotated Evidence Snapshot Zoom Lightbox Modal */}
+      {lightboxSnap && (
+        <div
+          className="modal-overlay lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="snapshot-lightbox-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLightboxSnap(null);
+          }}
+        >
+          <div className="modal-card lightbox-card stack-md">
+            <div className="row-between">
+              <div>
+                <div className="page-eyebrow">
+                  Annotated Forensic Evidence Snapshot · {lightboxSnap.examCode || 'MBA'}
+                </div>
+                <h2 id="snapshot-lightbox-title" style={{ fontSize: '1.2rem' }}>
+                  {lightboxSnap.studentName || 'MBA Candidate'} —{' '}
+                  <span className="mono">{lightboxSnap.eventType}</span>
+                </h2>
+              </div>
+              <div className="row" style={{ gap: '8px' }}>
+                <span className={severityBadge(lightboxSnap.severity)}>
+                  {String(lightboxSnap.severity || 'medium').toUpperCase()}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setLightboxSnap(null)}
+                  aria-label="Close snapshot zoom modal"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            <div className="lightbox-img-wrap">
+              <img
+                src={lightboxSnap.snapshotData}
+                alt={`Full-resolution annotated snapshot: ${lightboxSnap.eventType}`}
+                className="lightbox-img"
+              />
+            </div>
+
+            <div className="surface-panel--linen stack-sm">
+              <div className="row-between text-xs text-muted mono">
+                <span>Source: {lightboxSnap.source || 'primary_cam'}</span>
+                <span>
+                  Captured:{' '}
+                  {lightboxSnap.timestamp
+                    ? new Date(lightboxSnap.timestamp).toLocaleString()
+                    : '—'}
+                </span>
+              </div>
+              <p className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                {lightboxSnap.description}
+              </p>
+            </div>
+
+            <div className="row-between">
+              <div className="row-wrap" style={{ gap: '8px' }}>
+                {lightboxSnap.eventId && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn--clear-outline btn--sm"
+                      onClick={() => handleEventDisposition(lightboxSnap.eventId, 'dismissed_fp')}
+                    >
+                      <CheckCircle2 size={14} /> Dismiss FP
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--danger-outline btn--sm"
+                      onClick={() => handleEventDisposition(lightboxSnap.eventId, 'confirmed')}
+                    >
+                      <XCircle size={14} /> Confirm Violation
+                    </button>
+                  </>
+                )}
+                {lightboxSnap.sessionId && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    disabled={actionBusy === `${lightboxSnap.sessionId}:body_warn`}
+                    onClick={() =>
+                      handleQuickBodyVisibilityWarn(lightboxSnap.sessionId, lightboxSnap.studentName)
+                    }
+                  >
+                    <Hand size={14} /> Warn: Keep Arms Visible
+                  </button>
+                )}
+              </div>
+
+              <div className="row" style={{ gap: '8px' }}>
+                {lightboxSnap.sessionId && activeTab !== 'forensic' && (
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    onClick={() => {
+                      setSelectedSessionId(lightboxSnap.sessionId);
+                      setActiveTab('forensic');
+                      setLightboxSnap(null);
+                    }}
+                  >
+                    <FileSearch size={14} /> Inspect Dossier
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => setLightboxSnap(null)}
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>

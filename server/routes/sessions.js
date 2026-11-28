@@ -928,6 +928,18 @@ export function createSessionsRouter(wsHub) {
       timestamp: new Date().toISOString(),
     });
 
+    if (typeof event.snapshotData === 'string' && event.snapshotData.trim().length > 0) {
+      wsHub?.recordQuestionableSnapshot?.(session.id, {
+        eventId: event.id,
+        eventType: event.eventType,
+        severity: event.severity,
+        source: event.source,
+        description: event.description,
+        timestamp: event.timestamp,
+        snapshotData: event.snapshotData,
+      });
+    }
+
     return res.status(201).json({ event, session: updatedSession });
   });
 

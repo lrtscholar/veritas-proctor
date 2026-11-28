@@ -877,7 +877,7 @@ button {
 
 .pathway-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-4);
 }
 
@@ -3241,6 +3241,783 @@ button {
   margin: var(--space-5) 0;
 }
 
+/* ==========================================================================
+   v6.0 MBA Institutional Gradebook, Upper-Body/Arms Coaching Warnings,
+   ExamSoft Answer Strikethrough, Video Recording Pill, Evidence Snapshot Feed,
+   Synchronized HTML5 Video Reviewer & Lightbox Modal
+   ========================================================================== */
+
+.btn--xs {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  gap: 4px;
+}
+
+/* ---------- 1. Institutional Gradebook (/gradebook) ---------- */
+.gb-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.gb-dist-panel {
+  border-left: 3px solid var(--accent-navy);
+}
+
+.gb-dist-bar {
+  display: flex;
+  width: 100%;
+  height: 28px;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+.gb-dist-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 0 6px;
+  transition: width 240ms var(--ease-standard);
+}
+
+.gb-dist-seg--A {
+  background: var(--status-clear);
+}
+
+.gb-dist-seg--B {
+  background: var(--accent-navy);
+}
+
+.gb-dist-seg--C {
+  background: var(--accent-gold);
+}
+
+.gb-dist-seg--F {
+  background: var(--status-high);
+}
+
+.gb-dist-empty {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gb-dist-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  margin-top: var(--space-3);
+}
+
+.gb-dist-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gb-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.gb-swatch--A {
+  background: var(--status-clear);
+}
+
+.gb-swatch--B {
+  background: var(--accent-navy);
+}
+
+.gb-swatch--C {
+  background: var(--accent-gold);
+}
+
+.gb-swatch--F {
+  background: var(--status-high);
+}
+
+.gb-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  min-width: 210px;
+}
+
+.gb-search-input {
+  border: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  color: var(--ink-primary);
+  width: 100%;
+  outline: none;
+}
+
+.gb-matrix-table th,
+.gb-matrix-table td {
+  vertical-align: top;
+}
+
+.gb-sticky-col {
+  min-width: 205px;
+  position: sticky;
+  left: 0;
+  background: var(--bg-surface);
+  z-index: 2;
+  border-right: 1px solid var(--border-hairline);
+}
+
+.gb-matrix-table thead .gb-sticky-col {
+  background: var(--bg-subtle);
+  z-index: 3;
+}
+
+.gb-exam-th {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 185px;
+}
+
+.gb-exam-th-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.gb-student-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gb-score-td {
+  min-width: 196px;
+  padding: 10px 12px !important;
+}
+
+.gb-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+}
+
+.gb-cell--empty {
+  align-items: center;
+  justify-content: center;
+  min-height: 68px;
+  background: transparent;
+  border-style: dashed;
+}
+
+.gb-cell--held {
+  background: var(--status-critical-wash);
+  border-color: var(--status-critical-border);
+  border-left: 3px solid var(--status-high);
+}
+
+.gb-cell--pending {
+  background: var(--accent-gold-wash);
+  border-color: var(--accent-gold-border);
+  border-left: 3px solid var(--accent-gold);
+}
+
+.gb-score-num {
+  font-size: 0.94rem;
+  color: var(--ink-primary);
+}
+
+.gb-raw-delta {
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+}
+
+.gb-letter-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  font-size: 0.69rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.gb-letter-pill--A {
+  background: var(--status-clear-wash);
+  border-color: var(--status-clear-border);
+  color: var(--status-clear);
+}
+
+.gb-letter-pill--B {
+  background: var(--accent-navy-wash);
+  border-color: var(--border-navy-tint);
+  color: var(--accent-navy);
+}
+
+.gb-letter-pill--C {
+  background: var(--accent-gold-wash);
+  border-color: var(--accent-gold-border);
+  color: var(--accent-gold-hover);
+}
+
+.gb-letter-pill--F {
+  background: var(--status-high-wash);
+  border-color: var(--status-high-border);
+  color: var(--status-high);
+}
+
+.gb-cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(15, 35, 66, 0.08);
+}
+
+.gb-exam-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.gb-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  align-items: flex-start;
+}
+
+.gb-workbench-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.gb-question-preview {
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-gold);
+  border-radius: var(--radius-xs);
+}
+
+.gb-ags-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.gb-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.gb-audit-item {
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-navy);
+  border-radius: var(--radius-xs);
+}
+
+.gb-modal-card {
+  width: min(580px, 100%);
+  border-top: 4px solid var(--accent-navy);
+}
+
+.gb-release-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  align-items: flex-start;
+}
+
+.gb-release-box--active {
+  background: var(--status-clear-wash);
+  border-color: var(--status-clear-border);
+}
+
+/* ---------- 2. Upper-Body / Arms Coaching & Warning Banner ---------- */
+.exam-question-col {
+  min-width: 0;
+}
+
+.body-warning-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 12px var(--space-5);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.body-warning-banner--coaching {
+  background: var(--status-elevated-wash);
+  border: 1px solid var(--status-elevated-border);
+  border-left: 4px solid var(--status-elevated);
+}
+
+.body-warning-banner--warning {
+  background: var(--status-high-wash);
+  border: 1px solid var(--status-high-border);
+  border-left: 4px solid var(--status-high);
+}
+
+/* ---------- 3. ExamSoft-Loved Answer Choice Strikethrough ---------- */
+.option-row-wrap {
+  display: flex;
+  align-items: stretch;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  overflow: hidden;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.option-row-wrap:hover {
+  border-color: var(--accent-navy);
+  background: #faf9f6;
+}
+
+.option-row-wrap.option-row--selected {
+  border-color: var(--accent-navy);
+  background: var(--accent-navy-wash);
+  box-shadow: inset 3px 0 0 var(--accent-navy);
+}
+
+.option-row-main {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  text-align: left;
+  padding: 14px 12px 14px 16px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.option-row-wrap.option-row--selected .option-letter {
+  background: var(--accent-navy);
+  border-color: var(--accent-navy);
+  color: #ffffff;
+}
+
+.option-row--eliminated {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+}
+
+.option-row--eliminated .option-text {
+  text-decoration: line-through;
+  color: var(--ink-subtle);
+  opacity: 0.72;
+}
+
+.option-row--eliminated .option-letter {
+  opacity: 0.55;
+}
+
+.option-strike-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 12px;
+  border: none;
+  border-left: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.option-strike-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+}
+
+.option-strike-btn--active {
+  background: var(--accent-gold-wash);
+  color: var(--accent-gold-hover);
+  border-left-color: var(--accent-gold-border);
+}
+
+.option-strike-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-serif);
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: line-through;
+  line-height: 1;
+}
+
+.option-strike-btn--active .option-strike-glyph {
+  border-color: var(--accent-gold);
+  background: #ffffff;
+}
+
+/* ---------- 4. Video Recording Mode Toggle Pill (LiveTelemetryHud) ---------- */
+.rec-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-navy-tint);
+  background: var(--accent-navy-wash);
+  color: var(--accent-navy);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.rec-toggle-pill:hover {
+  border-color: var(--accent-navy);
+}
+
+.rec-toggle-pill--full {
+  background: var(--status-high-wash);
+  border-color: var(--status-high-border);
+  color: var(--status-high);
+}
+
+.rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.rec-dot--live {
+  background: var(--status-clear);
+}
+
+.rec-dot--full {
+  background: var(--status-high);
+}
+
+/* ---------- 5. Proctor Live Fleet Real-Time Evidence Snapshot Feed ---------- */
+.snapshot-feed-panel {
+  border-left: 3px solid var(--accent-gold);
+}
+
+.snapshot-feed-ribbon {
+  display: flex;
+  gap: var(--space-3);
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.snapshot-feed-card {
+  flex: 0 0 258px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+}
+
+.snapshot-feed-card--critical,
+.snapshot-feed-card--high {
+  border-top: 3px solid var(--status-high);
+}
+
+.snapshot-feed-card--medium {
+  border-top: 3px solid var(--status-elevated);
+}
+
+.snapshot-feed-thumb-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: var(--bg-camera);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.snapshot-feed-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 180ms var(--ease-standard);
+}
+
+.snapshot-feed-thumb-btn:hover .snapshot-feed-thumb {
+  transform: scale(1.03);
+}
+
+.snapshot-zoom-pill {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: rgba(17, 27, 43, 0.86);
+  color: #f4f6fa;
+  font-size: 0.65rem;
+  font-weight: 600;
+}
+
+.snapshot-live-pill {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--status-high);
+  color: #ffffff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.snapshot-feed-body {
+  padding: 9px 10px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.snapshot-feed-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+/* ---------- 6. Forensic Synchronized HTML5 Video Reviewer & Snapshot Gallery ---------- */
+.forensic-media-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.forensic-video-shell {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+}
+
+.forensic-video-stage {
+  background: var(--bg-camera);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid #1f2e47;
+  aspect-ratio: 16 / 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.forensic-video-player {
+  width: 100%;
+  height: 100%;
+  display: block;
+  background: var(--bg-camera);
+}
+
+.forensic-video-meta {
+  padding: 6px 2px 2px;
+}
+
+.forensic-video-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  padding: var(--space-7) var(--space-5);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.forensic-clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.forensic-clip-item {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.forensic-clip-item:hover {
+  border-color: var(--accent-navy);
+  background: var(--bg-subtle);
+}
+
+.forensic-clip-item--active {
+  border-color: var(--accent-navy);
+  border-left: 3px solid var(--accent-navy);
+  background: var(--accent-navy-wash);
+}
+
+.forensic-snapshot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.forensic-snapshot-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  overflow: hidden;
+  box-shadow: var(--shadow-xs);
+}
+
+.forensic-snapshot-img-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: var(--bg-camera);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.forensic-snapshot-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.forensic-snapshot-body {
+  padding: 9px 10px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.forensic-snapshot-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
+
+.timeline-thumb-btn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+  display: inline-flex;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+}
+
+/* ---------- 7. Annotated Evidence Snapshot Lightbox Modal ---------- */
+.lightbox-card {
+  width: min(820px, 100%);
+  border-top: 4px solid var(--accent-navy);
+}
+
+.lightbox-img-wrap {
+  background: var(--bg-camera);
+  border-radius: var(--radius-sm);
+  border: 1px solid #1f2e47;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: 62vh;
+}
+
+.lightbox-img {
+  width: 100%;
+  max-height: 62vh;
+  object-fit: contain;
+  display: block;
+}
+
 /* ---------- Responsive Breakpoints ---------- */
 @media (max-width: 1080px) {
   .pillars-strip {
@@ -3260,20 +4037,26 @@ button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .pathway-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .wizard-stepper {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .wizard-grid-2,
   .grid-2,
-  .disposition-appeal-grid {
+  .disposition-appeal-grid,
+  .gb-workbench-grid,
+  .forensic-media-grid {
     grid-template-columns: 1fr;
   }
   .behavioral-kpi-strip,
   .authorship-forensics-strip,
-  .llm-provider-grid {
+  .llm-provider-grid,
+  .gb-kpi-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .gb-exam-stats-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .attestation-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3298,7 +4081,9 @@ button {
   .app-main {
     padding: var(--space-5) var(--space-4) var(--space-7);
   }
-  .fleet-grid {
+  .fleet-grid,
+  .pathway-grid,
+  .forensic-snapshot-grid {
     grid-template-columns: 1fr;
   }
   .exam-list {
@@ -3318,7 +4103,9 @@ button {
   }
   .behavioral-kpi-strip,
   .authorship-forensics-strip,
-  .llm-provider-grid {
+  .llm-provider-grid,
+  .gb-kpi-strip,
+  .gb-exam-stats-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .eyefocus-stage {
@@ -3355,6 +4142,9 @@ button {
     width: 100%;
     justify-content: space-between;
   }
+  .option-strike-label {
+    display: none;
+  }
 }
 
 @media (max-width: 520px) {
@@ -3366,7 +4156,9 @@ button {
   .authorship-forensics-strip,
   .llm-provider-grid,
   .attestation-grid,
-  .eyefocus-footer-strip {
+  .eyefocus-footer-strip,
+  .gb-kpi-strip,
+  .gb-exam-stats-strip {
     grid-template-columns: 1fr;
   }
   .dual-cam-row {
