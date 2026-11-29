@@ -3134,7 +3134,7 @@ button {
 /* ---------- 4. Admin Console: Multi-Provider Tier 3 VLM/LLM Config Panel ---------- */
 .llm-provider-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
@@ -4481,9 +4481,364 @@ mark.stem-highlight,
   text-decoration: underline;
 }
 
+/* ==========================================================================
+   v9.0 Tiered BYOK Live Multimodal Scene Vision, Kokoro-82M Neural Voice
+   & Real-Time Interactive AI Voice Proctor Styles
+   ========================================================================== */
+
+@keyframes voicePulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.28);
+    opacity: 1;
+  }
+}
+
+@keyframes spinIcon {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spinIcon 900ms linear infinite;
+}
+
+.ai-voice-topbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.voice-pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--border-strong);
+}
+
+.voice-pulse-dot--ready {
+  background: var(--status-clear);
+}
+
+.voice-pulse-dot--speaking {
+  background: var(--accent-gold);
+  box-shadow: 0 0 0 3px rgba(169, 124, 40, 0.24);
+  animation: voicePulse 1.15s ease-in-out infinite;
+}
+
+.voice-pulse-dot--listening {
+  background: var(--status-high);
+  box-shadow: 0 0 0 3px rgba(185, 43, 43, 0.22);
+  animation: voicePulse 0.95s ease-in-out infinite;
+}
+
+.voice-pulse-dot--realtime {
+  background: var(--status-clear);
+  box-shadow: 0 0 0 3px rgba(22, 121, 75, 0.24);
+  animation: voicePulse 1.4s ease-in-out infinite;
+}
+
+.ai-voice-drawer {
+  width: min(468px, 96vw);
+  border-top: 3px solid var(--accent-navy);
+}
+
+.ai-voice-drawer-header {
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.ai-voice-pill {
+  font-size: 0.64rem;
+  padding: 2px 7px;
+  gap: 4px;
+}
+
+.ai-voice-caption-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px var(--space-5);
+  background: var(--accent-navy-wash);
+  border-bottom: 1px solid var(--border-navy-tint);
+  color: var(--ink-primary);
+  line-height: 1.45;
+}
+
+.ai-voice-intro-card {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--accent-gold-wash);
+  border: 1px solid var(--accent-gold-border);
+  border-left: 3px solid var(--accent-gold);
+}
+
+.ai-scene-mini-bar {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-navy);
+}
+
+.ai-voice-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.ai-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-quick-chip {
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-navy-tint);
+  background: var(--bg-surface);
+  color: var(--accent-navy);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.ai-quick-chip:hover:not(:disabled) {
+  background: var(--accent-navy-wash);
+  border-color: var(--accent-navy);
+}
+
+.ai-quick-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ai-voice-transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ai-voice-bubble--assistant {
+  align-self: flex-start;
+  max-width: 92%;
+  background: var(--accent-navy-wash);
+  border-color: var(--border-navy-tint);
+  color: var(--ink-primary);
+}
+
+.ai-voice-bubble--student {
+  align-self: flex-end;
+  max-width: 88%;
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+  color: var(--ink-body);
+}
+
+.proctor-voice-banner {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--accent-navy-wash);
+  border: 1px solid var(--border-navy-tint);
+  border-left: 4px solid var(--accent-navy);
+  box-shadow: var(--shadow-xs);
+}
+
+/* ---------- Admin Console: 4 Tier Presets & v9.0 Live Scene / Voice Sub-Section ---------- */
+.tier-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.tier-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.tier-preset-card:hover {
+  border-color: var(--accent-navy);
+  background: var(--bg-subtle);
+}
+
+.tier-preset-card--active {
+  border-color: var(--accent-navy);
+  border-top: 3px solid var(--accent-gold);
+  background: var(--accent-navy-wash);
+  box-shadow: var(--shadow-sm);
+}
+
+.tier-preset-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.v9-config-subsection {
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--accent-navy);
+}
+
+.voice-preview-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+/* ---------- Proctor Dashboard: Live AI Scene Monitor & Voice Proctor Log Panel ---------- */
+.proctor-ai-panel {
+  border-top: 3px solid var(--accent-gold);
+}
+
+.ai-escalation-banner {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--status-high-wash);
+  border: 1px solid var(--status-high-border);
+  border-left: 4px solid var(--status-high);
+  box-shadow: var(--shadow-xs);
+}
+
+.ai-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.ai-kpi-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.ai-kpi-pill strong {
+  font-size: 1.15rem;
+  color: var(--ink-primary);
+}
+
+.ai-kpi-pill--alert {
+  background: var(--status-high-wash);
+  border-color: var(--status-high-border);
+  border-left: 3px solid var(--status-high);
+}
+
+.ai-kpi-pill--alert strong {
+  color: var(--status-high);
+}
+
+.ai-kpi-pill--warn {
+  background: var(--accent-gold-wash);
+  border-color: var(--accent-gold-border);
+  border-left: 3px solid var(--accent-gold);
+}
+
+.ai-kpi-pill--warn strong {
+  color: var(--accent-gold-hover);
+}
+
+.proctor-ai-controls-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: var(--space-4);
+}
+
+.proctor-speak-form {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.proctor-speak-form .input {
+  flex: 1;
+}
+
+.proctor-ai-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.proctor-ai-log-card {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-navy);
+  box-shadow: var(--shadow-xs);
+}
+
+.proctor-ai-log-card--anomaly {
+  border-left-color: var(--status-high);
+  background: #fdf9f9;
+}
+
+.proctor-ai-log-card--escalation {
+  border-left-color: var(--status-critical);
+  background: var(--status-high-wash);
+}
+
+.proctor-ai-log-card--blocked {
+  border-left-color: var(--accent-gold);
+  background: #fdfbf6;
+}
+
+.proctor-ai-json-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-camera);
+  color: #e4eaf3;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 220px;
+}
+
 /* ---------- Responsive Breakpoints ---------- */
 @media (max-width: 1180px) {
   .addon-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tier-preset-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -4519,13 +4874,15 @@ mark.stem-highlight,
   .disposition-appeal-grid,
   .gb-workbench-grid,
   .forensic-media-grid,
-  .retention-toggles-grid {
+  .retention-toggles-grid,
+  .proctor-ai-controls-grid {
     grid-template-columns: 1fr;
   }
   .behavioral-kpi-strip,
   .authorship-forensics-strip,
   .llm-provider-grid,
-  .gb-kpi-strip {
+  .gb-kpi-strip,
+  .ai-kpi-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .gb-exam-stats-strip {
@@ -4587,8 +4944,16 @@ mark.stem-highlight,
   .authorship-forensics-strip,
   .llm-provider-grid,
   .gb-kpi-strip,
-  .gb-exam-stats-strip {
+  .gb-exam-stats-strip,
+  .ai-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tier-preset-grid {
+    grid-template-columns: 1fr;
+  }
+  .proctor-speak-form {
+    flex-direction: column;
+    align-items: stretch;
   }
   .eyefocus-stage {
     grid-template-columns: 1fr 1fr;

@@ -174,7 +174,7 @@ function extractSessionIdFromUrl(url) {
     pathname = url.split('?')[0].split('#')[0];
   }
 
-  const match = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/.*)?$/);
+  const match = pathname.match(/^\/api\/(?:ai-proctor\/)?sessions\/([^/]+)(?:\/.*)?$/);
   if (!match || !match[1]) return null;
   const segment = match[1];
   if (segment === 'by-code') return null;
@@ -328,6 +328,35 @@ export const api = {
 
   getLtiConfig: () => request('GET', '/api/lti/config'),
   ltiLaunchPreview: (payload) => request('POST', '/api/lti/launch-preview', payload),
+
+  // v9.0 Live Multimodal AI Proctor, Voice/Realtime & Admin LLM Config endpoints
+  getAiProctorCapabilities: () => request('GET', '/api/ai-proctor/capabilities'),
+  analyzeLiveScene: (sessionId, payload) =>
+    request('POST', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/analyze-scene`, payload),
+  sendAiVoiceTurn: (sessionId, payload) =>
+    request('POST', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/voice-turn`, payload),
+  requestRealtimeVoiceSession: (sessionId, payload = {}) =>
+    request('POST', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/realtime-session`, payload),
+  logSpokenCoaching: (sessionId, payload) =>
+    request('POST', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/spoken-coaching`, payload),
+  getAiProctorLogs: (sessionId, params = {}) => {
+    const qs = new URLSearchParams();
+    if (params && typeof params === 'object') {
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== '') {
+          qs.set(key, String(value));
+        }
+      }
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request('GET', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/logs${suffix}`);
+  },
+  proctorSpeak: (sessionId, payload) =>
+    request('POST', `/api/ai-proctor/sessions/${encodeURIComponent(sessionId)}/proctor-speak`, payload),
+
+  getLlmConfig: () => request('GET', '/api/admin/llm-config'),
+  updateLlmConfig: (payload) => request('PUT', '/api/admin/llm-config', payload),
+  testLlmConfig: (payload = {}) => request('POST', '/api/admin/llm-config/test', payload),
 };
 
 /**

@@ -7,25 +7,41 @@ export const LLM_CONFIG_SETTING_KEY = 'llm_config';
 export const AVAILABLE_PROVIDERS = [
   {
     id: 'local_expert_engine',
-    label: 'Local Multimodal Expert Engine (Built-In, Zero Cost)',
+    label: 'Local Expert Engine — Built-In Zero-API-Key Basic Tier (Edge ONNX + TCN + Kokoro-82M Voice)',
     description:
-      'Deterministic spatio-temporal cluster fusion + v4.0 Behavioral Analytics & OS Attestation. Runs 100% offline with zero API keys.',
+      'Built-In Zero-API-Key Basic Tier: Edge ONNX + Neuro-Symbolic TCN + Kokoro-82M ONNX Voice + deterministic spatio-temporal cluster fusion. Runs 100% offline with zero API keys.',
     defaultApiUrl: '',
     defaultModel: 'local-multimodal-expert-v4',
-    recommendedModels: ['local-multimodal-expert-v4'],
+    recommendedModels: ['local-multimodal-expert-v4', 'local-edge-scene-v9'],
     requiresApiKey: false,
     supportsVision: false,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
   },
   {
-    id: 'openai',
-    label: 'OpenAI / OpenRouter (GPT-4o / Vision)',
+    id: 'gemini',
+    label: 'Google Gemini (Multimodal Vision + Live Realtime Voice)',
     description:
-      'OpenAI-compatible /v1/chat/completions endpoint supporting multimodal keyframe image_url blocks and JSON schema mode.',
-    defaultApiUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    recommendedModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'openai/gpt-4o-mini'],
+      'Google Generative Language generateContent API with inlineData vision/audio inspection and Gemini Live WebSocket real-time voice.',
+    defaultApiUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-4-hydrogen',
+    recommendedModels: [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-pro',
+    ],
     requiresApiKey: true,
     supportsVision: true,
+    supportsAudioInput: true,
+    supportsRealtimeVoice: true,
+    realtimeVoiceModels: [
+      'gemini-3.8-live',
+      'gemini-3.8-live-extended-thinking',
+      'gemini-3.1-flash-live-preview',
+    ],
   },
   {
     id: 'anthropic',
@@ -33,36 +49,100 @@ export const AVAILABLE_PROVIDERS = [
     description:
       'Anthropic /v1/messages endpoint with native base64 keyframe image blocks (anthropic-version: 2023-06-01).',
     defaultApiUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
-    recommendedModels: ['claude-sonnet-4-20250514', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
+    defaultModel: 'claude-haiku-4-5',
+    recommendedModels: [
+      'claude-haiku-4-5',
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-5',
+      'claude-sonnet-4-20250514',
+    ],
     requiresApiKey: true,
     supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
   },
   {
-    id: 'gemini',
-    label: 'Google Gemini (Multimodal Vision + JSON)',
+    id: 'openai',
+    label: 'OpenAI (GPT-4.1 Vision + Realtime WebRTC Voice)',
     description:
-      'Google Generative Language generateContent API with inlineData keyframe inspection and responseMimeType: application/json.',
-    defaultApiUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-flash',
-    recommendedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+      'OpenAI /v1/chat/completions endpoint supporting multimodal keyframe image_url blocks, TTS synthesis, and Realtime WebRTC voice.',
+    defaultApiUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4.1-mini',
+    recommendedModels: ['gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o-mini', 'gpt-4o'],
     requiresApiKey: true,
     supportsVision: true,
+    supportsAudioInput: true,
+    supportsRealtimeVoice: true,
+    realtimeVoiceModels: [
+      'gpt-realtime-2.1-mini',
+      'gpt-realtime-2.1',
+      'gpt-4o-mini-realtime-preview',
+    ],
   },
   {
     id: 'ollama',
-    label: 'Local Ollama / vLLM (Self-Hosted VLM)',
+    label: 'Self-Hosted Ollama / vLLM (Local VLM)',
     description:
-      'On-premise FERPA-isolated OpenAI-compatible /v1/chat/completions server for Qwen3-VL, Llama 3.2 Vision, or Pixtral.',
+      'On-premise FERPA-isolated OpenAI-compatible /v1/chat/completions server for Qwen3.8, Qwen3.5, Qwen3-VL, Gemma 3, or Llama 3.2 Vision.',
     defaultApiUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen3-vl:8b',
-    recommendedModels: ['qwen3-vl:8b', 'llama3.2-vision', 'qwen2.5vl:7b', 'llava:13b'],
+    defaultModel: 'qwen3.8:27b',
+    recommendedModels: [
+      'qwen3.8:27b',
+      'qwen3.5:27b',
+      'qwen3-vl:8b',
+      'gemma3:27b',
+      'llama3.2-vision',
+      'qwen2.5vl:7b',
+    ],
     requiresApiKey: false,
     supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
+  },
+  {
+    id: 'custom_openai',
+    label: 'Custom OpenAI-Compatible Gateway (OpenRouter / Lunar.dev / LiteLLM)',
+    description:
+      'OpenAI-compatible /v1/chat/completions gateway for OpenRouter, Lunar.dev, LiteLLM, Groq, or custom institutional AI proxies with vision support.',
+    defaultApiUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-4-hydrogen',
+    recommendedModels: [
+      'google/gemini-4-hydrogen',
+      'anthropic/claude-haiku-4.5',
+      'openai/gpt-4.1-mini',
+      'qwen/qwen3.5-27b',
+    ],
+    requiresApiKey: true,
+    supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
   },
 ];
 
 export const VALID_LLM_PROVIDERS = new Set(AVAILABLE_PROVIDERS.map((p) => p.id));
+
+export const VALID_LIVE_VOICE_MODES = new Set([
+  'kokoro_onnx',
+  'provider_realtime',
+  'provider_tts',
+  'browser_speech',
+]);
+
+export function clampLiveSceneIntervalSec(val, fallback = 30) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(15, Math.min(120, Math.round(num)));
+}
+
+export function getDefaultRealtimeVoiceModel(providerId) {
+  const norm = String(providerId || 'local_expert_engine').trim().toLowerCase();
+  if (norm === 'gemini') return 'gemini-3.8-live';
+  if (norm === 'openai') return 'gpt-realtime-2.1-mini';
+  return '';
+}
 
 export function getProviderSpec(providerId) {
   const norm = String(providerId || 'local_expert_engine').trim().toLowerCase();
@@ -188,6 +268,15 @@ export function getEffectiveLlmConfig(override = null) {
     enabled:
       baseSpec.id !== 'local_expert_engine' &&
       (baseSpec.id === 'ollama' ? Boolean(envApiUrl || envProviderRaw) : Boolean(envApiKey)),
+    liveSceneMonitoringEnabled: true,
+    liveSceneIntervalSec: 30,
+    liveSceneModel: '',
+    liveVoiceEnabled: true,
+    liveVoiceMode: 'kokoro_onnx',
+    realtimeVoiceModel: getDefaultRealtimeVoiceModel(baseSpec.id),
+    ttsVoice: 'af_heart',
+    proactiveSpokenCoaching: true,
+    strictAntiHintGuard: true,
   };
 
   let merged = { ...envConfig };
@@ -196,6 +285,14 @@ export function getEffectiveLlmConfig(override = null) {
       ? String(stored.provider).toLowerCase()
       : merged.provider;
     const spec = getProviderSpec(storedProvider);
+    const storedVoiceMode = String(stored.liveVoiceMode || '').trim().toLowerCase();
+    const storedRealtimeModel =
+      stored.realtimeVoiceModel !== undefined &&
+      stored.realtimeVoiceModel !== null &&
+      String(stored.realtimeVoiceModel).trim()
+        ? String(stored.realtimeVoiceModel).trim()
+        : getDefaultRealtimeVoiceModel(spec.id);
+
     merged = {
       provider: spec.id,
       apiUrl:
@@ -213,6 +310,35 @@ export function getEffectiveLlmConfig(override = null) {
       sendKeyframes:
         stored.sendKeyframes !== undefined ? Boolean(stored.sendKeyframes) : true,
       enabled: stored.enabled !== undefined ? Boolean(stored.enabled) : false,
+      liveSceneMonitoringEnabled:
+        stored.liveSceneMonitoringEnabled !== undefined
+          ? Boolean(stored.liveSceneMonitoringEnabled)
+          : true,
+      liveSceneIntervalSec: clampLiveSceneIntervalSec(stored.liveSceneIntervalSec, 30),
+      liveSceneModel:
+        stored.liveSceneModel !== undefined && stored.liveSceneModel !== null
+          ? String(stored.liveSceneModel).trim()
+          : '',
+      liveVoiceEnabled:
+        stored.liveVoiceEnabled !== undefined ? Boolean(stored.liveVoiceEnabled) : true,
+      liveVoiceMode: VALID_LIVE_VOICE_MODES.has(storedVoiceMode)
+        ? storedVoiceMode
+        : 'kokoro_onnx',
+      realtimeVoiceModel: storedRealtimeModel,
+      ttsVoice:
+        stored.ttsVoice !== undefined &&
+        stored.ttsVoice !== null &&
+        String(stored.ttsVoice).trim()
+          ? String(stored.ttsVoice).trim()
+          : 'af_heart',
+      proactiveSpokenCoaching:
+        stored.proactiveSpokenCoaching !== undefined
+          ? Boolean(stored.proactiveSpokenCoaching)
+          : true,
+      strictAntiHintGuard:
+        stored.strictAntiHintGuard !== undefined
+          ? Boolean(stored.strictAntiHintGuard)
+          : true,
     };
   }
 
@@ -251,6 +377,35 @@ export function getEffectiveLlmConfig(override = null) {
         ? spec.defaultModel
         : merged.model || spec.defaultModel;
 
+    const nextLiveSceneModel =
+      override.liveSceneModel !== undefined && override.liveSceneModel !== null
+        ? String(override.liveSceneModel).trim()
+        : providerChanged
+        ? ''
+        : merged.liveSceneModel;
+
+    const overrideVoiceMode =
+      override.liveVoiceMode !== undefined && override.liveVoiceMode !== null
+        ? String(override.liveVoiceMode).trim().toLowerCase()
+        : '';
+    const nextLiveVoiceMode = VALID_LIVE_VOICE_MODES.has(overrideVoiceMode)
+      ? overrideVoiceMode
+      : merged.liveVoiceMode;
+
+    const nextRealtimeVoiceModel =
+      override.realtimeVoiceModel !== undefined && override.realtimeVoiceModel !== null
+        ? String(override.realtimeVoiceModel).trim() || getDefaultRealtimeVoiceModel(spec.id)
+        : providerChanged
+        ? getDefaultRealtimeVoiceModel(spec.id)
+        : merged.realtimeVoiceModel || getDefaultRealtimeVoiceModel(spec.id);
+
+    const nextTtsVoice =
+      override.ttsVoice !== undefined &&
+      override.ttsVoice !== null &&
+      String(override.ttsVoice).trim()
+        ? String(override.ttsVoice).trim()
+        : merged.ttsVoice || 'af_heart';
+
     merged = {
       provider: spec.id,
       apiUrl: nextApiUrl,
@@ -262,6 +417,30 @@ export function getEffectiveLlmConfig(override = null) {
           : merged.sendKeyframes,
       enabled:
         override.enabled !== undefined ? Boolean(override.enabled) : merged.enabled,
+      liveSceneMonitoringEnabled:
+        override.liveSceneMonitoringEnabled !== undefined
+          ? Boolean(override.liveSceneMonitoringEnabled)
+          : merged.liveSceneMonitoringEnabled,
+      liveSceneIntervalSec:
+        override.liveSceneIntervalSec !== undefined
+          ? clampLiveSceneIntervalSec(override.liveSceneIntervalSec, merged.liveSceneIntervalSec)
+          : merged.liveSceneIntervalSec,
+      liveSceneModel: nextLiveSceneModel,
+      liveVoiceEnabled:
+        override.liveVoiceEnabled !== undefined
+          ? Boolean(override.liveVoiceEnabled)
+          : merged.liveVoiceEnabled,
+      liveVoiceMode: nextLiveVoiceMode,
+      realtimeVoiceModel: nextRealtimeVoiceModel,
+      ttsVoice: nextTtsVoice,
+      proactiveSpokenCoaching:
+        override.proactiveSpokenCoaching !== undefined
+          ? Boolean(override.proactiveSpokenCoaching)
+          : merged.proactiveSpokenCoaching,
+      strictAntiHintGuard:
+        override.strictAntiHintGuard !== undefined
+          ? Boolean(override.strictAntiHintGuard)
+          : merged.strictAntiHintGuard,
     };
   }
 
@@ -286,6 +465,17 @@ export function sanitizeLlmConfig(config = null) {
     enabled: Boolean(effective.enabled),
     hasApiKey,
     apiKeyMasked: hasApiKey ? maskApiKey(effective.apiKey) : '',
+    liveSceneMonitoringEnabled: Boolean(effective.liveSceneMonitoringEnabled),
+    liveSceneIntervalSec: clampLiveSceneIntervalSec(effective.liveSceneIntervalSec, 30),
+    liveSceneModel: String(effective.liveSceneModel || ''),
+    liveVoiceEnabled: Boolean(effective.liveVoiceEnabled),
+    liveVoiceMode: VALID_LIVE_VOICE_MODES.has(effective.liveVoiceMode)
+      ? effective.liveVoiceMode
+      : 'kokoro_onnx',
+    realtimeVoiceModel: String(effective.realtimeVoiceModel || ''),
+    ttsVoice: String(effective.ttsVoice || 'af_heart'),
+    proactiveSpokenCoaching: Boolean(effective.proactiveSpokenCoaching),
+    strictAntiHintGuard: Boolean(effective.strictAntiHintGuard),
     availableProviders: AVAILABLE_PROVIDERS,
   };
 }
@@ -1044,11 +1234,20 @@ export function normalizeKeyframes(keyframes = [], maxCount = 4) {
 }
 
 /**
- * Pure request builder for all 5 VeritasProctor VLM/LLM providers.
+ * Pure request builder for all 6 VeritasProctor VLM/LLM providers.
  * Exported directly so unit tests can assert exact wire formats for OpenAI,
- * Anthropic, Gemini, and Ollama without performing external network calls.
+ * Custom OpenAI-Compatible gateways (OpenRouter/Lunar.dev/LiteLLM), Anthropic,
+ * Gemini (with optional inline audio), and Ollama without external network calls.
  */
-export function buildProviderRequest({ config = {}, promptPayload = {}, keyframes = [] } = {}) {
+export function buildProviderRequest({
+  config = {},
+  promptPayload = {},
+  keyframes = [],
+  inlineAudio = null,
+  jsonMode = true,
+  maxTokens = 1536,
+  temperature = 0.15,
+} = {}) {
   const providerRaw = String(config.provider || 'local_expert_engine').trim().toLowerCase();
   const spec = getProviderSpec(providerRaw);
   const provider = spec.id;
@@ -1086,7 +1285,7 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
   const apiKey = String(config.apiKey || '').trim();
   const model = String(config.model || spec.defaultModel).trim();
 
-  if (provider === 'openai') {
+  if (provider === 'openai' || provider === 'custom_openai') {
     const url = apiUrl.endsWith('/chat/completions')
       ? apiUrl
       : `${apiUrl}/chat/completions`;
@@ -1112,8 +1311,8 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
       headers,
       body: {
         model,
-        temperature: 0.15,
-        response_format: { type: 'json_object' },
+        temperature,
+        ...(jsonMode !== false ? { response_format: { type: 'json_object' } } : {}),
         messages: [
           { role: 'system', content: systemText },
           { role: 'user', content: userContent },
@@ -1149,8 +1348,8 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
       headers,
       body: {
         model,
-        max_tokens: 1536,
-        temperature: 0.15,
+        max_tokens: maxTokens,
+        temperature,
         system: systemText,
         messages: [{ role: 'user', content: contentBlocks }],
       },
@@ -1177,6 +1376,15 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
       })),
     ];
 
+    if (inlineAudio && typeof inlineAudio.base64 === 'string' && inlineAudio.base64.trim()) {
+      parts.push({
+        inlineData: {
+          mimeType: String(inlineAudio.mimeType || 'audio/webm').trim(),
+          data: inlineAudio.base64.trim(),
+        },
+      });
+    }
+
     return {
       provider,
       url,
@@ -1193,8 +1401,8 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
           },
         ],
         generationConfig: {
-          temperature: 0.15,
-          responseMimeType: 'application/json',
+          temperature,
+          ...(jsonMode !== false ? { responseMimeType: 'application/json' } : {}),
         },
       },
       keyframeCount: activeKeyframes.length,
@@ -1227,8 +1435,8 @@ export function buildProviderRequest({ config = {}, promptPayload = {}, keyframe
     headers,
     body: {
       model,
-      temperature: 0.15,
-      response_format: { type: 'json_object' },
+      temperature,
+      ...(jsonMode !== false ? { response_format: { type: 'json_object' } } : {}),
       messages: [
         { role: 'system', content: systemText },
         { role: 'user', content: userContent },
@@ -1420,12 +1628,21 @@ export async function testLlmConfig(overrideConfig = null) {
       signal: AbortSignal.timeout(8000),
     });
 
+    const redactSecret = (raw) => {
+      let s = String(raw || '').trim();
+      const key = String(cfg.apiKey || '').trim();
+      if (key && key.length >= 4) {
+        s = s.split(key).join('[REDACTED]');
+      }
+      return s.slice(0, 180);
+    };
+
     const latencyMs = Date.now() - startMs;
     if (!response.ok) {
       let detail = '';
       try {
         const errText = await response.text();
-        detail = errText.slice(0, 180);
+        detail = redactSecret(errText);
       } catch {
         detail = '';
       }
@@ -1452,13 +1669,18 @@ export async function testLlmConfig(overrideConfig = null) {
       sampleVerdict: parsed?.verdict || 'CLEAR',
     };
   } catch (err) {
+    let safeErr = String(err?.message || 'NETWORK_ERROR');
+    const key = String(cfg.apiKey || '').trim();
+    if (key && key.length >= 4) {
+      safeErr = safeErr.split(key).join('[REDACTED]');
+    }
     return {
       ok: false,
       provider: cfg.provider,
       model: cfg.model || spec.defaultModel,
       latencyMs: Date.now() - startMs,
-      message: `Unable to reach ${spec.label} (${err.message}). Local Expert Engine fallback remains active.`,
-      error: err.message || 'NETWORK_ERROR',
+      message: `Unable to reach ${spec.label} (${safeErr}). Local Expert Engine fallback remains active.`,
+      error: safeErr,
     };
   }
 }

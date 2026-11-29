@@ -11,6 +11,7 @@ import { initDb, closeDb, countActiveSessions, countAllSessions } from './db.js'
 import { seedDatabase } from './seed.js';
 import { createWsHub } from './wsHub.js';
 import { getLlmMode } from './services/llmAdjudicator.js';
+import { getPublicAiProctorCapabilities } from './services/liveAiProctor.js';
 import {
   getRetentionPolicy,
   startRetentionScheduler,
@@ -25,6 +26,7 @@ import { createDownloadsRouter, ANDROID_APK_PATH } from './routes/downloads.js';
 import { createAdminConfigRouter } from './routes/adminConfig.js';
 import { createMediaRouter } from './routes/media.js';
 import { createGradebookRouter } from './routes/gradebook.js';
+import { createAiProctorRouter } from './routes/aiProctor.js';
 
 function stripStudentSensitiveExamFields(exam) {
   if (!exam || typeof exam !== 'object' || !Array.isArray(exam.questions)) {
@@ -339,6 +341,7 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
       companionGraceMs: wsHub.companionGraceMs,
       rateLimitingEnabled: process.env.VERITAS_DISABLE_RATE_LIMIT !== '1',
       llmMode: getLlmMode(),
+      aiProctor: getPublicAiProctorCapabilities(),
       retentionGovernance: {
         enabled: true,
         ...retentionPolicy,
@@ -366,6 +369,7 @@ export function createServer({ dbPath, seed = true, companionGraceMs } = {}) {
   app.use('/api', createMediaRouter(wsHub));
   app.use('/api/forensics', forensicsLimiter);
   app.use('/api/downloads', createDownloadsRouter(wsHub));
+  app.use('/api/ai-proctor', createAiProctorRouter(wsHub));
   app.use('/api', createProctorRouter(wsHub));
   app.use('/api/lti', createLtiRouter(wsHub));
 

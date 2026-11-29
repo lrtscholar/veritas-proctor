@@ -28,6 +28,9 @@ import {
   TrendingUp,
   Target,
   Lightbulb,
+  Headphones,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   ACCOMMODATION_PRESETS,
@@ -48,16 +51,37 @@ import { AudioMonitorEngine } from '../engines/audioEngine.js';
 import { BrowserIntegrityGuard, evaluateAnswerLatency } from '../engines/browserGuard.js';
 import { DeterministicTelemetryCollector } from '../engines/telemetryCollector.js';
 import { offlineSyncQueue, downloadRecoveryBundleFile } from '../engines/offlineQueue.js';
+import { VoiceProctorEngine, captureFrameDataUrl } from '../engines/voiceProctorEngine.js';
 import OnboardingWizard from '../components/OnboardingWizard.jsx';
 import LiveTelemetryHud from '../components/LiveTelemetryHud.jsx';
 import FinancialCalculator from '../components/FinancialCalculator.jsx';
 import ProctorChatDrawer from '../components/ProctorChatDrawer.jsx';
+import AiVoiceProctorDrawer from '../components/AiVoiceProctorDrawer.jsx';
 import ForensicWatermarkOverlay from '../components/ForensicWatermarkOverlay.jsx';
 import SpreadsheetQuestion from '../components/SpreadsheetQuestion.jsx';
 import EssayQuestion from '../components/EssayQuestion.jsx';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 const ZERO_WIDTH_REGEX = /[\u200B-\u200F\u2060\uFEFF]/g;
+
+const DEFAULT_AI_PROCTOR_CAPABILITIES = {
+  tier: 'basic_local',
+  provider: 'local_expert_engine',
+  providerLabel: 'Local Expert Engine',
+  activeSceneModel: 'local-edge-scene-v9',
+  activeVoiceModel: 'kokoro-82m-onnx',
+  liveSceneMonitoringEnabled: true,
+  liveSceneIntervalSec: 30,
+  liveVoiceEnabled: true,
+  liveVoiceMode: 'kokoro_onnx',
+  ttsVoice: 'af_heart',
+  proactiveSpokenCoaching: true,
+  strictAntiHintGuard: true,
+  realtimeSupported: false,
+  kokoroOnnxWeightsLocal: false,
+  kokoroVoices: ['af_heart', 'af_bella', 'am_michael', 'bf_emma', 'bm_george'],
+  externalApiConfigured: false,
+};
 
 function escapeRegexChar(ch) {
   return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -578,6 +602,23 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
   const [strengthsReport, setStrengthsReport] = useState(null);
   const [strengthsLoading, setStrengthsLoading] = useState(false);
 
+  // v9.0 Tiered Live Multimodal Scene Monitor + Kokoro-82M ONNX Neural TTS + Interactive AI Voice Proctor State
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiCapabilities, setAiCapabilities] = useState(DEFAULT_AI_PROCTOR_CAPABILITIES);
+  const [voiceState, setVoiceState] = useState({
+    isSpeaking: false,
+    isListening: false,
+    realtimeStatus: 'idle',
+    activeTtsEngine: 'browser_speech_kokoro_ready',
+    kokoroLocalWeightsReady: false,
+    muted: false,
+    currentCaption: '',
+    lastError: null,
+  });
+  const [lastSceneScan, setLastSceneScan] = useState(null);
+  const [proctorVoiceBanner, setProctorVoiceBanner] = useState(null);
+  const [realtimeTranscripts, setRealtimeTranscripts] = useState([]);
+
   // Refs for persistent engines
   const stemContainerRef = useRef(null);
   const backupTimerRef = useRef(null);
@@ -589,6 +630,14 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
   const aggregatorRef = useRef(null);
   const visionEngineRef = useRef(null);
   const audioEngineRef = useRef(null);
+  const voiceEngineRef = useRef(null);
+  const aiCapabilitiesRef = useRef(aiCapabilities);
+  const companionThumbnailRef = useRef(null);
+  const companionConnectedRef = useRef(false);
+  const currentIdxRef = useRef(0);
+  const bodyVisibilityRef = useRef(null);
+  const sceneCheckInFlightRef = useRef(false);
+  const runLiveSceneCheckRef = useRef(null);
   const browserGuardRef = useRef(null);
   if (!browserGuardRef.current) {
     browserGuardRef.current = new BrowserIntegrityGuard({});
@@ -677,6 +726,229 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
   useEffect(() => {
     calcOpenRef.current = calcOpen;
   }, [calcOpen]);
+
+  useEffect(() => {
+    aiCapabilitiesRef.current = aiCapabilities;
+  }, [aiCapabilities]);
+
+  useEffect(() => {
+    companionThumbnailRef.current = companionThumbnail;
+  }, [companionThumbnail]);
+
+  useEffect(() => {
+    companionConnectedRef.current = companionConnected;
+  }, [companionConnected]);
+
+  useEffect(() => {
+    currentIdxRef.current = currentIdx;
+  }, [currentIdx]);
+
+  useEffect(() => {
+    bodyVisibilityRef.current = bodyVisibility;
+  }, [bodyVisibility]);
+
+  // v9.0 Fetch public AI Proctor capabilities & initialize VoiceProctorEngine (Kokoro-82M ONNX / Realtime / Web Speech)
+  useEffect(() => {
+    let active = true;
+
+    const engine = new VoiceProctorEngine({
+      preferredEngine: 'kokoro_onnx',
+      voiceId: 'af_heart',
+      onStateChange: (nextState) => {
+        if (active) setVoiceState(nextState);
+      },
+      onTranscript: (entry) => {
+        if (!active || !entry?.isFinal || !entry?.text) return;
+        // Only capture live realtime transport turns here (Push-to-Talk turns are handled directly by the drawer)
+        if (engine.realtimeStatus === 'connected') {
+          setRealtimeTranscripts((prev) => [
+            ...prev.slice(-30),
+            {
+              id: `rt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              role: entry.role === 'assistant' ? 'assistant' : 'student',
+              text: String(entry.text).trim(),
+              provider: aiCapabilitiesRef.current?.provider || 'realtime',
+              model: aiCapabilitiesRef.current?.activeVoiceModel || 'realtime',
+              createdAt: new Date().toISOString(),
+            },
+          ]);
+        }
+      },
+    });
+    voiceEngineRef.current = engine;
+    setVoiceState(engine.getState());
+
+    api
+      .getAiProctorCapabilities()
+      .then((caps) => {
+        if (!active || !caps || typeof caps !== 'object') return;
+        const merged = { ...DEFAULT_AI_PROCTOR_CAPABILITIES, ...caps };
+        setAiCapabilities(merged);
+        aiCapabilitiesRef.current = merged;
+        engine.setPreferredEngine(
+          merged.liveVoiceMode === 'browser_speech' ? 'browser_speech' : 'kokoro_onnx'
+        );
+        engine.setVoiceId(merged.ttsVoice || 'af_heart');
+        engine.setKokoroWeightsHint?.(Boolean(merged.kokoroOnnxWeightsLocal));
+        if (merged.liveVoiceMode !== 'browser_speech' && merged.kokoroOnnxWeightsLocal) {
+          engine.probeKokoroWeights().catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Keep safe DEFAULT_AI_PROCTOR_CAPABILITIES fallback cleanly
+      });
+
+    return () => {
+      active = false;
+      engine.destroy();
+      if (voiceEngineRef.current === engine) {
+        voiceEngineRef.current = null;
+      }
+    };
+  }, []);
+
+  const capturePrimaryFrame = useCallback(() => {
+    return captureFrameDataUrl(videoRef.current, { maxWidth: 512, quality: 0.72 });
+  }, []);
+
+  const runLiveSceneCheck = useCallback(
+    async (triggerReason = 'scheduled') => {
+      const sid = session?.id || sessionId;
+      if (!sid || sceneCheckInFlightRef.current) return null;
+
+      sceneCheckInFlightRef.current = true;
+      try {
+        const primaryFrameDataUrl = capturePrimaryFrame();
+        const companionFrameDataUrl = companionThumbnailRef.current || null;
+        const v = visionStatsRef.current || {};
+        const a = audioStatsRef.current || {};
+        const d = onnxResultRef.current || {};
+        const pose = bodyVisibilityRef.current || v.pose || null;
+        const missingParts = Array.isArray(pose?.missingParts) ? pose.missingParts : [];
+
+        const telemetrySummary = {
+          faceCount: v.faceCount ?? 1,
+          faceVisible: v.faceCount !== undefined ? Number(v.faceCount) > 0 : true,
+          multiFace: Number(v.faceCount ?? 1) >= 2,
+          armsVisible: missingParts.length === 0,
+          gazeOffScreen: Boolean(v.gaze?.lookingAway),
+          speechDetected: Boolean(
+            a.speechActive && (a.lipsyncMismatch || a.secondSpeakerDetected)
+          ),
+          prohibitedObjects: Array.isArray(v.objects) ? v.objects : [],
+          companionConnected: Boolean(companionConnectedRef.current),
+          trustScore: d.trustScore ?? 98,
+          riskScore: Math.max(0, 100 - Number(d.trustScore ?? 98)),
+          riskLevel: d.riskLevel || 'LOW',
+        };
+
+        const res = await api.analyzeLiveScene(sid, {
+          primaryFrameDataUrl,
+          companionFrameDataUrl,
+          triggerReason,
+          telemetrySummary,
+          activeQuestionIndex: currentIdxRef.current,
+        });
+
+        const scannedAt = res?.log?.createdAt || new Date().toISOString();
+        setLastSceneScan({ ...res, scannedAt });
+
+        if (
+          res?.anomalyDetected &&
+          res?.spokenGuidance &&
+          aiCapabilitiesRef.current?.proactiveSpokenCoaching &&
+          voiceEngineRef.current
+        ) {
+          const spokenRes = await voiceEngineRef.current.speakCoaching(res.spokenGuidance, {
+            category: `scene_${res.anomalyCategory || 'workspace'}`,
+            cooldownMs: 25000,
+          });
+          if (spokenRes?.spoken) {
+            api
+              .logSpokenCoaching(sid, {
+                message: res.spokenGuidance,
+                category: res.anomalyCategory || 'scene_monitor',
+                voiceEngine:
+                  spokenRes.engineUsed ||
+                  voiceEngineRef.current.activeTtsEngine ||
+                  'kokoro_onnx',
+                voiceId:
+                  voiceEngineRef.current.voiceId ||
+                  aiCapabilitiesRef.current?.ttsVoice ||
+                  'af_heart',
+                triggerReason,
+              })
+              .catch(() => {});
+          }
+        }
+
+        return res;
+      } catch {
+        return null;
+      } finally {
+        sceneCheckInFlightRef.current = false;
+      }
+    },
+    [session?.id, sessionId, capturePrimaryFrame]
+  );
+
+  useEffect(() => {
+    runLiveSceneCheckRef.current = runLiveSceneCheck;
+  }, [runLiveSceneCheck]);
+
+  // v9.0 Non-overlapping background Live Dual-Camera Scene Monitor loop during active exam
+  useEffect(() => {
+    if (
+      session?.status !== 'in_progress' ||
+      !session?.id ||
+      !aiCapabilities.liveSceneMonitoringEnabled ||
+      leaseConflict
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let sweepTimer = null;
+    const intervalMs = Math.max(15, Number(aiCapabilities.liveSceneIntervalSec) || 30) * 1000;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      sweepTimer = setTimeout(async () => {
+        if (cancelled) return;
+        if (sessionStatusRef.current === 'in_progress') {
+          await runLiveSceneCheckRef.current?.('scheduled');
+        }
+        scheduleNext();
+      }, intervalMs);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (sweepTimer) clearTimeout(sweepTimer);
+    };
+  }, [
+    session?.id,
+    session?.status,
+    aiCapabilities.liveSceneMonitoringEnabled,
+    aiCapabilities.liveSceneIntervalSec,
+    leaseConflict,
+  ]);
+
+  // Periodically feed live webcam JPEG frame into an active Realtime Voice & Vision session
+  useEffect(() => {
+    if (voiceState.realtimeStatus !== 'connected' || session?.status !== 'in_progress') return;
+    const frameTimer = setInterval(() => {
+      try {
+        const frame = capturePrimaryFrame();
+        if (frame) voiceEngineRef.current?.sendRealtimeVideoFrame(frame);
+      } catch {
+        // non-fatal
+      }
+    }, 4500);
+    return () => clearInterval(frameTimer);
+  }, [voiceState.realtimeStatus, session?.status, capturePrimaryFrame]);
 
   // v4.0 Reset DeterministicTelemetryCollector cleanly if sessionId changes & stop on unmount
   useEffect(() => {
@@ -1520,13 +1792,52 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
 
     // v6.0 Live Proctor Body-Visibility Warning (e.g., "Warn: Keep Arms Visible")
     ws.on('body_part_warning', (payload) => {
+      const msg =
+        payload?.message ||
+        'Your arms or hands moved out of camera view. Please keep both hands visibly on your workspace.';
       setProctorBodyWarning({
-        message:
-          payload?.message ||
-          'Your arms or hands moved out of camera view. Please keep both hands visibly on your workspace.',
+        message: msg,
         proctorName: payload?.proctorName || 'Southern College Proctor',
         timestamp: new Date().toISOString(),
       });
+      if (aiCapabilitiesRef.current?.proactiveSpokenCoaching && voiceEngineRef.current) {
+        voiceEngineRef.current
+          .speakCoaching(msg, { category: 'pose_warning', cooldownMs: 25000 })
+          .catch(() => {});
+      }
+    });
+
+    // v9.0 Live Proctor Direct Spoken Announcement (Kokoro-82M ONNX / Web Speech)
+    ws.on('proctor_speak', (payload) => {
+      const msg = String(payload?.message || '').trim();
+      if (!msg) return;
+      const proctorName = payload?.proctorName || 'Southern College Proctor';
+      setProctorVoiceBanner({
+        message: msg,
+        proctorName,
+        timestamp: new Date().toISOString(),
+      });
+      voiceEngineRef.current
+        ?.speak(msg, {
+          voiceId: payload?.voice || aiCapabilitiesRef.current?.ttsVoice || 'af_heart',
+          interrupt: payload?.priority === 'urgent',
+        })
+        .catch(() => {});
+    });
+
+    // v9.0 On-Demand Live Dual-Camera Scene Scan Requested by Proctor
+    ws.on('request_live_scene_scan', () => {
+      runLiveSceneCheckRef.current?.('proctor_requested_scan');
+    });
+
+    // v9.0 Keep student's mini-status bar in sync when server broadcasts a scene analysis
+    ws.on('ai_scene_analysis', (payload) => {
+      if (payload?.sceneSummary) {
+        setLastSceneScan({
+          ...payload,
+          scannedAt: payload?.log?.createdAt || new Date().toISOString(),
+        });
+      }
     });
 
     // WebRTC Live Pop-In Signaling (Callee: Student Exam Room)
@@ -1775,13 +2086,46 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
                 setBodyVisibility(poseData);
                 setPoseWarnings(activePoseWarns);
 
-                const formalWarns = activePoseWarns.filter((w) => w.tier === 'warning');
+                const formalWarns = activePoseWarns.filter(
+                  (w) => w.tier === 'warning' || w.severity === 'warning'
+                );
                 if (
                   formalWarns.length > 0 &&
                   Date.now() - lastPoseWarningEmitTsRef.current >= 10000
                 ) {
                   lastPoseWarningEmitTsRef.current = Date.now();
                   const primaryWarn = formalWarns[0];
+                  if (
+                    aiCapabilitiesRef.current?.proactiveSpokenCoaching &&
+                    primaryWarn?.message &&
+                    voiceEngineRef.current
+                  ) {
+                    voiceEngineRef.current
+                      .speakCoaching(primaryWarn.message, {
+                        category: 'pose_warning',
+                        cooldownMs: 25000,
+                      })
+                      .then((spokenRes) => {
+                        if (spokenRes?.spoken && session?.id) {
+                          api
+                            .logSpokenCoaching(session.id, {
+                              message: primaryWarn.message,
+                              category: 'pose_warning',
+                              voiceEngine:
+                                spokenRes.engineUsed ||
+                                voiceEngineRef.current?.activeTtsEngine ||
+                                'kokoro_onnx',
+                              voiceId:
+                                voiceEngineRef.current?.voiceId ||
+                                aiCapabilitiesRef.current?.ttsVoice ||
+                                'af_heart',
+                              triggerReason: 'pose_warning',
+                            })
+                            .catch(() => {});
+                        }
+                      })
+                      .catch(() => {});
+                  }
                   const poseSnap = captureForensicSnapshot(
                     `BODY OUT OF SIGHT: ${String(primaryWarn.part || 'UPPER BODY')
                       .replace(/_/g, ' ')
@@ -2987,6 +3331,27 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
       simPoseOverrideUntilRef.current = Date.now() + 14000;
       setBodyVisibility(simPose);
       setPoseWarnings(simPose.activeWarnings);
+      if (aiCapabilitiesRef.current?.proactiveSpokenCoaching && voiceEngineRef.current) {
+        const warnMsg = simPose.activeWarnings[0]?.message;
+        if (warnMsg) {
+          voiceEngineRef.current
+            .speakCoaching(warnMsg, { category: 'pose_warning', cooldownMs: 25000 })
+            .then((spokenRes) => {
+              if (spokenRes?.spoken && session?.id) {
+                api
+                  .logSpokenCoaching(session.id, {
+                    message: warnMsg,
+                    category: 'pose_warning',
+                    voiceEngine: spokenRes.engineUsed || 'kokoro_onnx',
+                    voiceId: voiceEngineRef.current?.voiceId || 'af_heart',
+                    triggerReason: 'pose_warning',
+                  })
+                  .catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
+      }
       simulatedVision = {
         ...(visionStatsRef.current || {
           faceCount: 1,
@@ -3170,6 +3535,11 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         riskLevel: onnxResult?.riskLevel,
         riskBreakdown: onnxResult?.probabilities,
       });
+
+      // Stop any active AI Voice Proctor speech / realtime session cleanly on submit
+      voiceEngineRef.current?.cancelSpeech?.();
+      voiceEngineRef.current?.stopListening?.();
+      voiceEngineRef.current?.stopRealtimeSession?.().catch(() => {});
 
       // Exit fullscreen cleanly if active & release single-session lease
       clearSessionLease(session.id);
@@ -4020,6 +4390,45 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
             </button>
           )}
 
+          {/* v9.0 Live AI Voice Proctor Trigger & Quick Mute Toggle */}
+          {aiCapabilities.liveVoiceEnabled !== false && (
+            <div className="ai-voice-topbar-group">
+              <button
+                type="button"
+                className={`btn btn--sm ${aiDrawerOpen ? 'btn--primary' : 'btn--secondary'}`}
+                data-testid="open-ai-voice-proctor-btn"
+                onClick={() => setAiDrawerOpen(true)}
+                title="Open VeritasProctor Live AI Voice & Scene Assistant"
+              >
+                <Headphones size={15} />
+                <span>Ask AI Proctor</span>
+                <span
+                  className={`voice-pulse-dot ${
+                    voiceState.isListening
+                      ? 'voice-pulse-dot--listening'
+                      : voiceState.isSpeaking
+                      ? 'voice-pulse-dot--speaking'
+                      : voiceState.realtimeStatus === 'connected'
+                      ? 'voice-pulse-dot--realtime'
+                      : 'voice-pulse-dot--ready'
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                className={`btn btn--sm ${voiceState.muted ? 'btn--danger-outline' : 'btn--secondary'}`}
+                data-testid="toggle-ai-voice-mute-btn"
+                onClick={() => voiceEngineRef.current?.setMuted(!voiceState.muted)}
+                aria-pressed={Boolean(voiceState.muted)}
+                aria-label={voiceState.muted ? 'Unmute AI Proctor Voice' : 'Mute AI Proctor Voice'}
+                title={voiceState.muted ? 'Voice Muted — Click to Unmute' : 'Mute AI Proctor Voice'}
+              >
+                {voiceState.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className="btn btn--secondary btn--sm"
@@ -4047,6 +4456,55 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
           </button>
         </div>
       </div>
+
+      {/* v9.0 Live Proctor Spoken Voice Announcement Banner (proctor_speak) */}
+      {proctorVoiceBanner && (
+        <div
+          className="proctor-voice-banner row-between"
+          data-testid="proctor-voice-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="row" style={{ gap: '10px', alignItems: 'flex-start' }}>
+            <Volume2 size={18} color="var(--accent-navy)" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <div className="row-wrap" style={{ gap: '8px' }}>
+                <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                  Spoken Announcement · {proctorVoiceBanner.proctorName}
+                </strong>
+                <span className="badge badge--gold mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                  LIVE VOICE
+                </span>
+              </div>
+              <p className="text-sm" style={{ color: 'var(--ink-body)', marginTop: '2px' }}>
+                {proctorVoiceBanner.message}
+              </p>
+            </div>
+          </div>
+          <div className="row" style={{ gap: '6px' }}>
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() =>
+                voiceEngineRef.current?.speak(proctorVoiceBanner.message, {
+                  voiceId: aiCapabilities.ttsVoice || 'af_heart',
+                  ignoreMute: true,
+                })
+              }
+            >
+              <Volume2 size={13} /> Replay
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => setProctorVoiceBanner(null)}
+              aria-label="Dismiss spoken announcement"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* v3.0 Concurrent Login Security Alert Banner (active lease holder notification) */}
       {securityNotice && (
@@ -4308,6 +4766,7 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
                         <button
                           type="button"
                           className="btn btn--secondary btn--xs"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={handleHighlightSelection}
                           title="Select key facts or numbers in the case vignette, then click to highlight in warm gold"
                         >
@@ -4574,6 +5033,24 @@ export default function ExamSessionPage({ sessionId, currentUser, navigate }) {
         sessionId={session.id}
         allowCalculator={allowCalculator}
         allowScratchpad={allowScratchpad}
+      />
+
+      {/* v9.0 Real-Time Two-Way AI Voice Proctor & Live Scene Monitor Drawer */}
+      <AiVoiceProctorDrawer
+        open={aiDrawerOpen}
+        onClose={() => setAiDrawerOpen(false)}
+        sessionId={session.id}
+        exam={exam}
+        session={{ ...session, companionConnected }}
+        capabilities={aiCapabilities}
+        voiceEngine={voiceEngineRef.current}
+        voiceState={voiceState}
+        lastSceneScan={lastSceneScan}
+        onRunSceneCheck={runLiveSceneCheck}
+        capturePrimaryFrame={capturePrimaryFrame}
+        activeQuestionIndex={currentIdx}
+        remainingSeconds={remainingSec}
+        realtimeTranscripts={realtimeTranscripts}
       />
 
       {/* Submit Confirmation Modal */}

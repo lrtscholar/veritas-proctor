@@ -3,6 +3,8 @@ import { setSetting } from '../db.js';
 import {
   LLM_CONFIG_SETTING_KEY,
   VALID_LLM_PROVIDERS,
+  VALID_LIVE_VOICE_MODES,
+  clampLiveSceneIntervalSec,
   getEffectiveLlmConfig,
   sanitizeLlmConfig,
   testLlmConfig,
@@ -18,7 +20,8 @@ export function createAdminConfigRouter() {
 
   /**
    * GET /api/admin/llm-config
-   * Returns sanitized active VLM/LLM adjudicator configuration (never exposes plaintext apiKey).
+   * Returns sanitized active VLM/LLM adjudicator & v9.0 live AI proctor configuration
+   * (never exposes plaintext apiKey).
    */
   router.get('/llm-config', (_req, res) => {
     const effective = getEffectiveLlmConfig();
@@ -27,7 +30,7 @@ export function createAdminConfigRouter() {
 
   /**
    * PUT /api/admin/llm-config
-   * Persists VLM/LLM adjudicator settings to SQLite settings['llm_config'].
+   * Persists VLM/LLM adjudicator & v9.0 Live Scene/Voice settings to SQLite settings['llm_config'].
    * Preserves existing apiKey when omitted or '__KEEP__'; clears when clearApiKey: true.
    */
   router.put('/llm-config', (req, res) => {
@@ -43,6 +46,32 @@ export function createAdminConfigRouter() {
       }
     }
 
+    const rawVoiceMode = body.liveVoiceMode ?? body.live_voice_mode;
+    if (rawVoiceMode !== undefined && rawVoiceMode !== null && String(rawVoiceMode).trim() !== '') {
+      const normalizedMode = String(rawVoiceMode).trim().toLowerCase();
+      if (!VALID_LIVE_VOICE_MODES.has(normalizedMode)) {
+        return res.status(400).json({
+          error: `Unsupported liveVoiceMode "${rawVoiceMode}". Supported modes: ${[
+            ...VALID_LIVE_VOICE_MODES,
+          ].join(', ')}.`,
+        });
+      }
+    }
+
+    const rawLiveSceneMonitoringEnabled =
+      body.liveSceneMonitoringEnabled ?? body.live_scene_monitoring_enabled;
+    const rawLiveSceneIntervalSec =
+      body.liveSceneIntervalSec ?? body.live_scene_interval_sec;
+    const rawLiveSceneModel = body.liveSceneModel ?? body.live_scene_model;
+    const rawLiveVoiceEnabled = body.liveVoiceEnabled ?? body.live_voice_enabled;
+    const rawRealtimeVoiceModel =
+      body.realtimeVoiceModel ?? body.realtime_voice_model;
+    const rawTtsVoice = body.ttsVoice ?? body.tts_voice;
+    const rawProactiveSpokenCoaching =
+      body.proactiveSpokenCoaching ?? body.proactive_spoken_coaching;
+    const rawStrictAntiHintGuard =
+      body.strictAntiHintGuard ?? body.strict_anti_hint_guard;
+
     const nextConfig = getEffectiveLlmConfig({
       ...(body.provider !== undefined ? { provider: body.provider } : {}),
       ...(body.apiUrl !== undefined ? { apiUrl: body.apiUrl } : {}),
@@ -51,6 +80,29 @@ export function createAdminConfigRouter() {
       ...(body.model !== undefined ? { model: body.model } : {}),
       ...(body.sendKeyframes !== undefined ? { sendKeyframes: Boolean(body.sendKeyframes) } : {}),
       ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+      ...(rawLiveSceneMonitoringEnabled !== undefined
+        ? { liveSceneMonitoringEnabled: Boolean(rawLiveSceneMonitoringEnabled) }
+        : {}),
+      ...(rawLiveSceneIntervalSec !== undefined
+        ? { liveSceneIntervalSec: clampLiveSceneIntervalSec(rawLiveSceneIntervalSec, 30) }
+        : {}),
+      ...(rawLiveSceneModel !== undefined ? { liveSceneModel: String(rawLiveSceneModel) } : {}),
+      ...(rawLiveVoiceEnabled !== undefined
+        ? { liveVoiceEnabled: Boolean(rawLiveVoiceEnabled) }
+        : {}),
+      ...(rawVoiceMode !== undefined && rawVoiceMode !== null && String(rawVoiceMode).trim() !== ''
+        ? { liveVoiceMode: String(rawVoiceMode).trim().toLowerCase() }
+        : {}),
+      ...(rawRealtimeVoiceModel !== undefined
+        ? { realtimeVoiceModel: String(rawRealtimeVoiceModel) }
+        : {}),
+      ...(rawTtsVoice !== undefined ? { ttsVoice: String(rawTtsVoice) } : {}),
+      ...(rawProactiveSpokenCoaching !== undefined
+        ? { proactiveSpokenCoaching: Boolean(rawProactiveSpokenCoaching) }
+        : {}),
+      ...(rawStrictAntiHintGuard !== undefined
+        ? { strictAntiHintGuard: Boolean(rawStrictAntiHintGuard) }
+        : {}),
     });
 
     setSetting(LLM_CONFIG_SETTING_KEY, nextConfig);

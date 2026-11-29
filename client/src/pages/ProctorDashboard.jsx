@@ -52,6 +52,11 @@ import {
   Unlock,
   Upload,
   History,
+  Volume2,
+  Headphones,
+  BellRing,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   TEMPORAL_RISK_CLASSES,
@@ -230,6 +235,32 @@ export default function ProctorDashboard({ currentUser }) {
   const [psychoExamId, setPsychoExamId] = useState('');
   const [psychometrics, setPsychometrics] = useState(null);
   const [psychoLoading, setPsychoLoading] = useState(false);
+
+  // v9.0 Live AI Scene Monitor & Voice Proctor Log state
+  const [aiCapabilities, setAiCapabilities] = useState(null);
+  const [aiLogsData, setAiLogsData] = useState({
+    sessionId: null,
+    summary: {
+      totalLogs: 0,
+      sceneSweeps: 0,
+      anomaliesDetected: 0,
+      voiceTurns: 0,
+      spokenCoachings: 0,
+      hintsBlocked: 0,
+      escalations: 0,
+      avgLatencyMs: 0,
+      lastSceneAt: null,
+    },
+    logs: [],
+  });
+  const [aiLogsLoading, setAiLogsLoading] = useState(false);
+  const [aiEscalationBanner, setAiEscalationBanner] = useState(null);
+  const [sceneScanBusy, setSceneScanBusy] = useState(false);
+  const [sceneScanNotice, setSceneScanNotice] = useState('');
+  const [proctorSpeakDraft, setProctorSpeakDraft] = useState('');
+  const [proctorSpeakBusy, setProctorSpeakBusy] = useState(false);
+  const [proctorSpeakNotice, setProctorSpeakNotice] = useState('');
+  const [expandedAiLogIds, setExpandedAiLogIds] = useState({});
 
   const socketRef = useRef(null);
   const recoveryFileInputRef = useRef(null);
@@ -433,8 +464,65 @@ export default function ProctorDashboard({ currentUser }) {
     }
   }, []);
 
+  // Fetch v9.0 Live AI Scene Monitor & Voice Proctor Logs for selected session
+  const loadAiProctorLogs = useCallback(async (sid, { silent = false } = {}) => {
+    if (!sid) {
+      setAiLogsData({
+        sessionId: null,
+        summary: {
+          totalLogs: 0,
+          sceneSweeps: 0,
+          anomaliesDetected: 0,
+          voiceTurns: 0,
+          spokenCoachings: 0,
+          hintsBlocked: 0,
+          escalations: 0,
+          avgLatencyMs: 0,
+          lastSceneAt: null,
+        },
+        logs: [],
+      });
+      return;
+    }
+    if (!silent) setAiLogsLoading(true);
+    try {
+      const res = await api.getAiProctorLogs(sid, { limit: 50 });
+      setAiLogsData({
+        sessionId: res?.sessionId || sid,
+        summary: res?.summary || {
+          totalLogs: 0,
+          sceneSweeps: 0,
+          anomaliesDetected: 0,
+          voiceTurns: 0,
+          spokenCoachings: 0,
+          hintsBlocked: 0,
+          escalations: 0,
+          avgLatencyMs: 0,
+          lastSceneAt: null,
+        },
+        logs: Array.isArray(res?.logs) ? res.logs : [],
+      });
+    } catch {
+      if (!silent) {
+        setAiLogsData((prev) => ({
+          ...prev,
+          sessionId: sid,
+          logs: [],
+        }));
+      }
+    } finally {
+      if (!silent) setAiLogsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadSessionsAndExams();
+    api
+      .getAiProctorCapabilities()
+      .then((caps) => {
+        if (caps && typeof caps === 'object') setAiCapabilities(caps);
+      })
+      .catch(() => {});
   }, []);
 
   // Live WebSocket Connection for Proctor Command Center
@@ -913,6 +1001,102 @@ export default function ProctorDashboard({ currentUser }) {
       ].slice(0, 8));
     });
 
+    // v9.0 Live AI Scene Analysis, Voice Q&A Turn, Coaching & Instructor Escalation Events
+    ws.on('ai_scene_analysis', (payload, raw) => {
+      const sid = raw?.sessionId || payload?.sessionId;
+      if (!sid) return;
+      if (payload?.anomalyDetected) {
+        setLiveAlerts((prev) => [
+          {
+            id: `aiscene-${payload?.log?.id || Date.now()}`,
+            sessionId: sid,
+            severity: payload?.severity || 'medium',
+            description: `AI Scene Monitor (${payload?.model || 'VLM'}): ${payload?.sceneSummary || 'Workspace anomaly detected.'}`,
+            timestamp: payload?.log?.createdAt || raw?.timestamp || new Date().toISOString(),
+          },
+          ...prev,
+        ].slice(0, 8));
+      }
+      if (selectedSessionIdRef.current === sid) {
+        if (payload?.log) {
+          setAiLogsData((prev) => {
+            const exists = prev.logs.some((l) => l.id === payload.log.id);
+            if (exists) return prev;
+            return {
+              ...prev,
+              logs: [payload.log, ...prev.logs].slice(0, 50),
+            };
+          });
+        }
+        loadAiProctorLogs(sid, { silent: true });
+      }
+    });
+
+    ws.on('ai_voice_turn', (payload, raw) => {
+      const sid = raw?.sessionId || payload?.sessionId;
+      if (!sid) return;
+      if (selectedSessionIdRef.current === sid) {
+        if (payload?.log) {
+          setAiLogsData((prev) => {
+            const exists = prev.logs.some((l) => l.id === payload.log.id);
+            if (exists) return prev;
+            return {
+              ...prev,
+              logs: [payload.log, ...prev.logs].slice(0, 50),
+            };
+          });
+        }
+        loadAiProctorLogs(sid, { silent: true });
+      }
+    });
+
+    ws.on('ai_spoken_coaching', (_payload, raw) => {
+      const sid = raw?.sessionId;
+      if (sid && selectedSessionIdRef.current === sid) {
+        loadAiProctorLogs(sid, { silent: true });
+      }
+    });
+
+    ws.on('proctor_speak', (_payload, raw) => {
+      const sid = raw?.sessionId;
+      if (sid && selectedSessionIdRef.current === sid) {
+        loadAiProctorLogs(sid, { silent: true });
+      }
+    });
+
+    ws.on('ai_instructor_escalation', (payload, raw) => {
+      const sid = raw?.sessionId || payload?.sessionId;
+      if (!sid) return;
+      const studentName = payload?.studentName || 'MBA Candidate';
+      const category = payload?.category || 'instructor_request';
+      const transcript =
+        payload?.transcript || 'Candidate requested immediate instructor / proctor support via AI Voice.';
+      const createdAt = payload?.createdAt || raw?.timestamp || new Date().toISOString();
+
+      setAiEscalationBanner({
+        sessionId: sid,
+        studentName,
+        category,
+        transcript,
+        createdAt,
+      });
+
+      setLiveAlerts((prev) => [
+        {
+          id: `aiesc-${Date.now()}`,
+          sessionId: sid,
+          severity: 'high',
+          description: `AI Voice Escalation (${studentName} · ${category}): "${transcript.slice(0, 140)}"`,
+          timestamp: createdAt,
+        },
+        ...prev,
+      ].slice(0, 8));
+
+      if (selectedSessionIdRef.current === sid) {
+        loadAiProctorLogs(sid, { silent: true });
+      }
+    });
+
     ws.connect();
     socketRef.current = ws;
     return () => {
@@ -920,7 +1104,13 @@ export default function ProctorDashboard({ currentUser }) {
       ws.close();
       socketRef.current = null;
     };
-  }, [cleanupProctorWebrtc, loadSessionsAndExams, loadBehavioralReport, loadSessionMedia]);
+  }, [
+    cleanupProctorWebrtc,
+    loadSessionsAndExams,
+    loadBehavioralReport,
+    loadSessionMedia,
+    loadAiProctorLogs,
+  ]);
 
   // Verify Cryptographic SHA-256 + HMAC-SHA256 Audit Chain (v3.0)
   const verifyAuditChain = useCallback(async (sid) => {
@@ -948,6 +1138,7 @@ export default function ProctorDashboard({ currentUser }) {
           verifyAuditChain(sid),
           loadBehavioralReport(sid),
           loadSessionMedia(sid),
+          loadAiProctorLogs(sid),
         ]);
         setDossierDetail(res);
         const sess = res?.session || res;
@@ -985,15 +1176,18 @@ export default function ProctorDashboard({ currentUser }) {
         setDossierLoading(false);
       }
     },
-    [verifyAuditChain, loadBehavioralReport, loadSessionMedia]
+    [verifyAuditChain, loadBehavioralReport, loadSessionMedia, loadAiProctorLogs]
   );
 
-  // Automatically fetch behavioral report & session media whenever selectedSessionId changes
+  // Automatically fetch behavioral report, session media & v9.0 AI proctor logs whenever selectedSessionId changes
   useEffect(() => {
     setRecoveryImportResult(null);
+    setSceneScanNotice('');
+    setProctorSpeakNotice('');
     if (selectedSessionId) {
       loadBehavioralReport(selectedSessionId);
       loadSessionMedia(selectedSessionId);
+      loadAiProctorLogs(selectedSessionId);
     } else {
       setBehavioralReport(null);
       setSessionMedia({
@@ -1007,8 +1201,9 @@ export default function ProctorDashboard({ currentUser }) {
         totalDurationSec: 0,
       });
       setActiveClipId('');
+      loadAiProctorLogs(null);
     }
-  }, [selectedSessionId, loadBehavioralReport, loadSessionMedia]);
+  }, [selectedSessionId, loadBehavioralReport, loadSessionMedia, loadAiProctorLogs]);
 
   useEffect(() => {
     if (activeTab === 'forensic' && selectedSessionId) {
@@ -1110,6 +1305,76 @@ export default function ProctorDashboard({ currentUser }) {
       setActionFeedback(`Warning error: ${err?.message || 'failed'}`);
     } finally {
       setActionBusy(null);
+    }
+  };
+
+  // v9.0 On-Demand Live Dual-Camera Scene Scan from Proctor Dashboard
+  const handleProctorRunLiveSceneScan = async (sess) => {
+    const sid = sess?.id || selectedSessionId;
+    if (!sid || sceneScanBusy) return;
+    setSceneScanBusy(true);
+    setSceneScanNotice('');
+    const proctorName = currentUser?.name || 'Dr. Arthur Reynolds';
+
+    try {
+      // 1. Signal connected student browser (if online) to capture fresh live dual-cam frames
+      socketRef.current?.send(
+        'request_live_scene_scan',
+        { reason: 'proctor_manual_scan', proctorName },
+        { sessionId: sid }
+      );
+
+      // 2. Also execute immediate server-side scene sweep using latest cached frames + telemetry
+      const live = liveFrames[sid] || {};
+      const trust = Number(live.trustScore ?? sess?.trustScore ?? 100);
+      const res = await api.analyzeLiveScene(sid, {
+        primaryFrameDataUrl: live.primaryThumb || sess?.idPhotoData || null,
+        companionFrameDataUrl: live.companionThumb || null,
+        triggerReason: 'proctor_manual_scan',
+        telemetrySummary: {
+          trustScore: trust,
+          riskScore: Math.max(0, 100 - trust),
+          riskLevel: live.riskLevel || sess?.riskLevel || 'LOW',
+          companionConnected: Boolean(sess?.companionConnected),
+        },
+      });
+
+      setSceneScanNotice(
+        `${res?.anomalyDetected ? 'Anomaly Flagged' : 'Workspace Clear'} (${res?.model || 'local-edge-scene-v9'} · ${res?.latencyMs ?? 0}ms): ${res?.sceneSummary || 'Scene sweep completed.'}`
+      );
+      await loadAiProctorLogs(sid, { silent: true });
+    } catch (err) {
+      setSceneScanNotice(`Scene scan error: ${err?.message || 'Unable to run live scene scan.'}`);
+    } finally {
+      setSceneScanBusy(false);
+    }
+  };
+
+  // v9.0 Speak directly to Candidate Exam Room via Kokoro-82M Neural Voice
+  const handleProctorSpeakSubmit = async (e, targetSid = null) => {
+    e?.preventDefault?.();
+    const sid = targetSid || selectedSessionId;
+    const message = proctorSpeakDraft.trim();
+    if (!sid || !message || proctorSpeakBusy) return;
+    setProctorSpeakBusy(true);
+    setProctorSpeakNotice('');
+    try {
+      const res = await api.proctorSpeak(sid, {
+        message,
+        proctorName: currentUser?.name || 'Dr. Arthur Reynolds',
+        voice: aiCapabilities?.ttsVoice || 'af_heart',
+      });
+      setProctorSpeakDraft('');
+      setProctorSpeakNotice(
+        res?.deliveredToStudent
+          ? `Spoken announcement delivered live to candidate exam room via Kokoro Voice: "${message}"`
+          : `Spoken announcement logged to candidate voice & chat record: "${message}"`
+      );
+      await loadAiProctorLogs(sid, { silent: true });
+    } catch (err) {
+      setProctorSpeakNotice(`Voice dispatch error: ${err?.message || 'Unable to send voice message.'}`);
+    } finally {
+      setProctorSpeakBusy(false);
     }
   };
 
@@ -1731,6 +1996,57 @@ export default function ProctorDashboard({ currentUser }) {
         <div className="callout callout--navy no-print" role="status">
           <ShieldCheck size={16} />
           <span>{actionFeedback}</span>
+        </div>
+      )}
+
+      {/* v9.0 Highlighted Student AI Voice Instructor Escalation Banner */}
+      {aiEscalationBanner && (
+        <div
+          className="ai-escalation-banner row-between no-print"
+          data-testid="proctor-ai-escalation-banner"
+          role="alert"
+        >
+          <div className="row" style={{ gap: '10px', alignItems: 'flex-start' }}>
+            <BellRing size={19} color="var(--status-high)" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <div className="row-wrap" style={{ gap: '8px' }}>
+                <strong className="text-sm" style={{ color: '#7c1c1c' }}>
+                  Student AI Voice Escalation · {aiEscalationBanner.studentName}
+                </strong>
+                <span className="badge badge--high mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                  {String(aiEscalationBanner.category || 'ESCALATION').toUpperCase()}
+                </span>
+                <span className="mono text-xs text-muted">
+                  {aiEscalationBanner.createdAt
+                    ? new Date(aiEscalationBanner.createdAt).toLocaleTimeString()
+                    : ''}
+                </span>
+              </div>
+              <p className="text-sm" style={{ color: '#6b1a1a', marginTop: '2px' }}>
+                &ldquo;{aiEscalationBanner.transcript}&rdquo;
+              </p>
+            </div>
+          </div>
+          <div className="row" style={{ gap: '6px' }}>
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              onClick={() => {
+                setSelectedSessionId(aiEscalationBanner.sessionId);
+                setActiveTab('forensic');
+              }}
+            >
+              <FileSearch size={13} /> Inspect Session
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() => setAiEscalationBanner(null)}
+              aria-label="Dismiss escalation notification"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -2493,6 +2809,313 @@ export default function ProctorDashboard({ currentUser }) {
                   );
                 })()}
               </section>
+
+              {/* v9.0 Live AI Scene Monitor & Voice Proctor Log Panel */}
+              {(() => {
+                const aiSum = aiLogsData.summary || {};
+                const aiLogs = Array.isArray(aiLogsData.logs) ? aiLogsData.logs : [];
+                const activeTierLabel =
+                  aiCapabilities?.tier === 'cloud_realtime_voice'
+                    ? 'Realtime Voice & Vision'
+                    : aiCapabilities?.tier === 'cloud_fast_vlm'
+                    ? 'Fast Cloud VLM + Kokoro'
+                    : aiCapabilities?.tier === 'local_vlm_ollama'
+                    ? 'Local VLM (Ollama)'
+                    : 'Basic Local + Kokoro ONNX';
+
+                return (
+                  <section
+                    className="surface-panel surface-panel--gold-top proctor-ai-panel stack-md"
+                    data-testid="proctor-ai-scene-panel"
+                    aria-label="Live AI Scene Monitor and Voice Proctor Log"
+                  >
+                    <div className="row-between">
+                      <div>
+                        <div className="page-eyebrow">
+                          v9.0 Multimodal Vision Supervision &amp; Kokoro-82M Neural Voice Audit
+                        </div>
+                        <h3>Live AI Scene Monitor &amp; Voice Proctor Log</h3>
+                        <p className="text-xs text-muted" style={{ marginTop: '3px' }}>
+                          Trigger on-demand dual-camera scene sweeps, speak directly into the candidate&apos;s exam room via Kokoro Voice, and audit every AI scene scan, Q&amp;A turn, anti-hint guard block, and instructor escalation.
+                        </p>
+                      </div>
+                      <div className="row-wrap no-print" style={{ gap: '8px' }}>
+                        <span className="badge badge--navy mono">
+                          <Headphones size={12} /> {activeTierLabel}
+                        </span>
+                        {aiCapabilities?.activeSceneModel && (
+                          <span className="badge badge--gold mono">
+                            <Cpu size={12} /> {aiCapabilities.activeSceneModel}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--sm"
+                          onClick={() => loadAiProctorLogs(dossierSession.id)}
+                          disabled={aiLogsLoading}
+                        >
+                          <RefreshCw size={13} /> {aiLogsLoading ? 'Syncing...' : 'Refresh AI Log'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Summary KPI Pills */}
+                    <div className="ai-kpi-strip" role="region" aria-label="AI Proctor Summary Counters">
+                      <div className="ai-kpi-pill">
+                        <span className="telemetry-stat-label">Scene Sweeps</span>
+                        <strong className="mono">{aiSum.sceneSweeps ?? 0}</strong>
+                      </div>
+                      <div className={`ai-kpi-pill ${(aiSum.anomaliesDetected ?? 0) > 0 ? 'ai-kpi-pill--alert' : ''}`}>
+                        <span className="telemetry-stat-label">Anomalies</span>
+                        <strong className="mono">{aiSum.anomaliesDetected ?? 0}</strong>
+                      </div>
+                      <div className="ai-kpi-pill">
+                        <span className="telemetry-stat-label">Voice Turns</span>
+                        <strong className="mono">{aiSum.voiceTurns ?? 0}</strong>
+                      </div>
+                      <div className={`ai-kpi-pill ${(aiSum.hintsBlocked ?? 0) > 0 ? 'ai-kpi-pill--warn' : ''}`}>
+                        <span className="telemetry-stat-label">Hints Blocked</span>
+                        <strong className="mono">{aiSum.hintsBlocked ?? 0}</strong>
+                      </div>
+                      <div className={`ai-kpi-pill ${(aiSum.escalations ?? 0) > 0 ? 'ai-kpi-pill--alert' : ''}`}>
+                        <span className="telemetry-stat-label">Escalations</span>
+                        <strong className="mono">{aiSum.escalations ?? 0}</strong>
+                      </div>
+                      <div className="ai-kpi-pill">
+                        <span className="telemetry-stat-label">Avg Latency</span>
+                        <strong className="mono">{aiSum.avgLatencyMs ?? 0} ms</strong>
+                      </div>
+                    </div>
+
+                    {/* Live Proctor Controls: Run Live Scene Scan + Speak to Student (Kokoro Voice) */}
+                    <div className="proctor-ai-controls-grid no-print">
+                      <div className="surface-panel--linen stack-sm">
+                        <div className="row-between">
+                          <span className="form-label">On-Demand Dual-Camera Scene Sweep</span>
+                          <span className="text-xs text-muted mono">
+                            {dossierSession.companionConnected ? 'Dual-Cam Ready' : 'Primary Cam'}
+                          </span>
+                        </div>
+                        <div className="row-wrap" style={{ gap: '8px' }}>
+                          <button
+                            type="button"
+                            className="btn btn--gold btn--sm"
+                            data-testid="proctor-run-scene-scan-btn"
+                            disabled={sceneScanBusy}
+                            onClick={() => handleProctorRunLiveSceneScan(dossierSession)}
+                          >
+                            <Camera size={14} />
+                            <span>{sceneScanBusy ? 'Scanning Workspace...' : 'Run Live Scene Scan'}</span>
+                          </button>
+                          <span className="text-xs text-muted">
+                            Dispatches WS scan request + runs immediate structured compliance sweep.
+                          </span>
+                        </div>
+                        {sceneScanNotice && (
+                          <div className="callout callout--clear text-xs" role="status" style={{ padding: '7px 10px' }}>
+                            <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                            <span>{sceneScanNotice}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <form
+                        className="surface-panel--linen stack-sm"
+                        onSubmit={(e) => handleProctorSpeakSubmit(e, dossierSession.id)}
+                      >
+                        <div className="row-between">
+                          <label className="form-label" htmlFor="proctor-speak-input-el">
+                            Speak to Student (Kokoro Voice)
+                          </label>
+                          <span className="text-xs text-muted mono">
+                            Persona: {aiCapabilities?.ttsVoice || 'af_heart'}
+                          </span>
+                        </div>
+                        <div className="proctor-speak-form">
+                          <input
+                            id="proctor-speak-input-el"
+                            type="text"
+                            className="input"
+                            data-testid="proctor-speak-input"
+                            value={proctorSpeakDraft}
+                            onChange={(e) => setProctorSpeakDraft(e.target.value)}
+                            disabled={proctorSpeakBusy}
+                            placeholder="Type calm voice guidance to speak aloud in the candidate's exam room..."
+                          />
+                          <button
+                            type="submit"
+                            className="btn btn--primary btn--sm"
+                            data-testid="proctor-speak-btn"
+                            disabled={proctorSpeakBusy || !proctorSpeakDraft.trim()}
+                          >
+                            <Volume2 size={14} />
+                            <span>{proctorSpeakBusy ? 'Sending...' : 'Speak'}</span>
+                          </button>
+                        </div>
+                        {proctorSpeakNotice && (
+                          <div className="callout callout--navy text-xs" role="status" style={{ padding: '7px 10px' }}>
+                            <Volume2 size={14} style={{ flexShrink: 0 }} />
+                            <span>{proctorSpeakNotice}</span>
+                          </div>
+                        )}
+                      </form>
+                    </div>
+
+                    {/* Chronological AI Scene & Voice Log Cards */}
+                    <div className="stack-sm">
+                      <div className="row-between">
+                        <span className="form-label">
+                          Chronological AI Scene &amp; Voice Audit Feed ({aiLogs.length})
+                        </span>
+                        {aiSum.lastSceneAt && (
+                          <span className="text-xs text-muted mono">
+                            Last sweep: {new Date(aiSum.lastSceneAt).toLocaleTimeString()}
+                          </span>
+                        )}
+                      </div>
+
+                      {aiLogsLoading && aiLogs.length === 0 ? (
+                        <div className="callout text-xs text-muted">
+                          Loading AI Scene Monitor &amp; Voice Proctor logs...
+                        </div>
+                      ) : aiLogs.length === 0 ? (
+                        <div className="callout text-xs text-muted">
+                          No AI scene sweeps or voice interactions recorded yet for this session. Click &ldquo;Run Live Scene Scan&rdquo; or send a Kokoro voice announcement above to test live logging.
+                        </div>
+                      ) : (
+                        <div className="proctor-ai-log-list">
+                          {aiLogs.map((log) => {
+                            const isExpanded = Boolean(expandedAiLogIds[log.id]);
+                            const lt = String(log.logType || 'scene_analysis');
+                            const typeBadge =
+                              lt === 'scene_analysis'
+                                ? { label: 'SCENE SCAN', cls: 'badge badge--navy' }
+                                : lt === 'voice_turn'
+                                ? { label: 'VOICE Q&A', cls: 'badge badge--gold' }
+                                : lt === 'proctor_speak'
+                                ? { label: 'COACHING · PROCTOR', cls: 'badge badge--clear' }
+                                : { label: 'COACHING', cls: 'badge badge--clear' };
+
+                            const cardModifier = log.escalateToInstructor
+                              ? 'proctor-ai-log-card--escalation'
+                              : log.anomalyDetected
+                              ? 'proctor-ai-log-card--anomaly'
+                              : log.academicHintBlocked
+                              ? 'proctor-ai-log-card--blocked'
+                              : '';
+
+                            return (
+                              <article
+                                key={log.id}
+                                className={`proctor-ai-log-card ${cardModifier}`}
+                              >
+                                <div className="row-between" style={{ gap: '8px' }}>
+                                  <div className="row-wrap" style={{ gap: '6px' }}>
+                                    <span className={`${typeBadge.cls} mono`} style={{ fontSize: '0.64rem', padding: '1px 7px' }}>
+                                      {typeBadge.label}
+                                    </span>
+                                    {log.escalateToInstructor && (
+                                      <span className="badge badge--high mono" style={{ fontSize: '0.64rem', padding: '1px 7px' }}>
+                                        ESCALATION
+                                      </span>
+                                    )}
+                                    {log.anomalyDetected && (
+                                      <span className="badge badge--high mono" style={{ fontSize: '0.64rem', padding: '1px 7px' }}>
+                                        ANOMALY{log.riskDelta ? ` +${log.riskDelta}` : ''}
+                                      </span>
+                                    )}
+                                    {log.academicHintBlocked && (
+                                      <span className="badge badge--elevated mono" style={{ fontSize: '0.64rem', padding: '1px 7px' }}>
+                                        Hint Blocked
+                                      </span>
+                                    )}
+                                    {log.dualCameraUsed && (
+                                      <span className="badge badge--clear mono" style={{ fontSize: '0.64rem', padding: '1px 7px' }}>
+                                        Dual-Cam
+                                      </span>
+                                    )}
+                                    <span className="v3-pill mono" style={{ fontSize: '0.64rem' }}>
+                                      {log.provider} · {log.model}
+                                    </span>
+                                    <span className="v3-pill mono" style={{ fontSize: '0.64rem' }}>
+                                      {log.latencyMs ?? 0} ms
+                                    </span>
+                                  </div>
+
+                                  <div className="row" style={{ gap: '8px' }}>
+                                    <span className="mono text-xs text-muted">
+                                      {log.createdAt
+                                        ? new Date(log.createdAt).toLocaleTimeString()
+                                        : '—'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="btn btn--ghost btn--xs no-print"
+                                      onClick={() =>
+                                        setExpandedAiLogIds((prev) => ({
+                                          ...prev,
+                                          [log.id]: !prev[log.id],
+                                        }))
+                                      }
+                                      aria-expanded={isExpanded}
+                                    >
+                                      {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                      <span>{isExpanded ? 'Hide Details' : 'Details'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {log.inputSummary && (
+                                  <div className="text-xs text-muted" style={{ marginTop: '4px' }}>
+                                    <strong>
+                                      {lt === 'voice_turn'
+                                        ? 'Student Prompt:'
+                                        : lt === 'proctor_speak'
+                                        ? 'Proctor:'
+                                        : 'Input:'}
+                                    </strong>{' '}
+                                    {log.inputSummary}
+                                  </div>
+                                )}
+
+                                <p className="text-sm" style={{ color: 'var(--ink-primary)', marginTop: '4px', lineHeight: 1.5 }}>
+                                  {log.outputText}
+                                </p>
+
+                                {log.spokenGuidance && log.spokenGuidance !== log.outputText && (
+                                  <div className="text-xs text-muted" style={{ marginTop: '4px' }}>
+                                    <Volume2 size={12} style={{ verticalAlign: '-2px', marginRight: '4px' }} />
+                                    <strong>Spoken Guidance:</strong> &ldquo;{log.spokenGuidance}&rdquo;
+                                  </div>
+                                )}
+
+                                {isExpanded && (
+                                  <div className="stack-sm" style={{ marginTop: '8px' }}>
+                                    <pre className="proctor-ai-json-pre mono">
+                                      {JSON.stringify(
+                                        {
+                                          id: log.id,
+                                          logType: log.logType,
+                                          mode: log.mode,
+                                          triggerReason: log.triggerReason,
+                                          riskDelta: log.riskDelta,
+                                          structured: log.structured || {},
+                                        },
+                                        null,
+                                        2
+                                      )}
+                                    </pre>
+                                  </div>
+                                )}
+                              </article>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* v6.0/v7.0 Recorded Incident Video, Legal Hold Lock, Annotated Snapshots & FERPA Playback Access Audit Log */}
               {(() => {

@@ -8,6 +8,7 @@ import {
   updateSession,
   createEvent,
   addChatMessage,
+  createAiProctorLog,
   computeServerClock,
 } from './db.js';
 import { computeRiskLevel } from '../shared/constants.js';
@@ -227,6 +228,90 @@ export function createWsHub(httpServer, options = {}) {
       if (sendJson(ws, messageObj)) delivered += 1;
     }
     return delivered;
+  }
+
+  function broadcastAiEvent(sessionId, type, payload = {}, options = {}) {
+    if (!sessionId || !type) {
+      return { deliveredToProctors: 0, deliveredToStudent: false };
+    }
+    const includeStudent = options.includeStudent !== false;
+    const excludeWs = options.excludeWs || null;
+    const msg = envelope(type, sessionId, payload || {});
+    const deliveredToProctors = broadcastToProctors(sessionId, msg, excludeWs);
+    const deliveredToStudent = includeStudent
+      ? sendToStudent(
+          sessionId,
+          options.studentPayload
+            ? envelope(type, sessionId, options.studentPayload)
+            : msg
+        )
+      : false;
+    return { deliveredToProctors, deliveredToStudent };
+  }
+
+  function handleProctorSpeak(sessionId, payload = {}, originWs = null) {
+    if (!sessionId) return null;
+    const message = String(payload?.message || '').trim();
+    if (!message) return null;
+    const session = getSessionById(sessionId);
+    if (!session) return null;
+
+    const proctorName = String(
+      payload?.proctorName || payload?.proctor_name || 'Southern College Proctor'
+    ).trim();
+    const voice =
+      String(payload?.voice || payload?.voiceId || payload?.voice_id || '').trim() || null;
+    const priority = String(payload?.priority || 'normal').trim();
+    const category = String(payload?.category || 'proctor_announcement').trim();
+
+    const log = createAiProctorLog({
+      sessionId,
+      logType: 'proctor_speak',
+      provider: 'human_proctor',
+      model: voice || 'kokoro_onnx',
+      mode: 'proctor_speak',
+      triggerReason: 'proctor_announcement',
+      inputSummary: proctorName,
+      outputText: message,
+      structured: { proctorName, voice, priority, category },
+      spokenGuidance: message,
+    });
+
+    const chatMessage = addChatMessage({
+      sessionId,
+      senderRole: 'proctor',
+      senderName: proctorName,
+      message,
+    });
+
+    const speakEnv = envelope('proctor_speak', sessionId, {
+      message,
+      proctorName,
+      voice,
+      priority,
+      category,
+      log,
+      chatMessage,
+    });
+
+    const deliveredToStudent = sendToStudent(sessionId, speakEnv);
+    broadcastToProctors(sessionId, speakEnv, originWs);
+
+    const chatEnv = envelope('proctor_chat', sessionId, chatMessage);
+    sendToStudent(sessionId, chatEnv);
+    broadcastToProctors(sessionId, chatEnv, originWs);
+
+    return {
+      sessionId,
+      message,
+      proctorName,
+      voice,
+      priority,
+      category,
+      deliveredToStudent,
+      log,
+      chatMessage,
+    };
   }
 
   function hydrateProctorSession(ws, sessionId) {
@@ -1000,6 +1085,46 @@ export function createWsHub(httpServer, options = {}) {
         return;
       }
 
+      if (type === 'proctor_speak') {
+        if (!isPrivilegedRole) {
+          sendJson(
+            ws,
+            envelope('error', targetSessionId, {
+              code: 'FORBIDDEN',
+              message: 'Only authorized proctor or admin connections may emit proctor_speak.',
+            })
+          );
+          return;
+        }
+        handleProctorSpeak(targetSessionId, payload, ws);
+        return;
+      }
+
+      if (type === 'request_live_scene_scan') {
+        if (!isPrivilegedRole) {
+          sendJson(
+            ws,
+            envelope('error', targetSessionId, {
+              code: 'FORBIDDEN',
+              message:
+                'Only authorized proctor or admin connections may emit request_live_scene_scan.',
+            })
+          );
+          return;
+        }
+        const scanEnv = envelope('request_live_scene_scan', targetSessionId, {
+          reason: String(payload?.reason || 'proctor_requested'),
+          proctorName: String(
+            payload?.proctorName || payload?.proctor_name || 'Southern College Proctor'
+          ),
+          includeCompanion: payload?.includeCompanion !== false,
+          requestedAt: new Date().toISOString(),
+        });
+        sendToStudent(targetSessionId, scanEnv);
+        broadcastToProctors(targetSessionId, scanEnv, ws);
+        return;
+      }
+
       if (type === 'proctor_control') {
         if (!isPrivilegedRole) {
           sendJson(
@@ -1150,9 +1275,11 @@ export function createWsHub(httpServer, options = {}) {
     recordQuestionableSnapshot,
     broadcastToProctors,
     broadcastToSession,
+    broadcastAiEvent,
     sendToStudent,
     sendToCompanion,
     handleProctorControl,
+    handleProctorSpeak,
     cancelCompanionGraceTimer,
     getActiveConnectionStats() {
       return {

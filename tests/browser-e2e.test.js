@@ -67,7 +67,7 @@ const EXPECTED_LOCAL_MODELS = [
   'yolox_nano.onnx',
 ];
 
-describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v8.0)', { timeout: 300_000 }, () => {
+describe('Suite 15 — Real Headless Chrome 158 Full-Stack Browser E2E Verification (v9.0)', { timeout: 360_000 }, () => {
   let instance;
   let baseUrl;
   let tempDir;
@@ -360,19 +360,27 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       );
 
       // v7.0 ExamSoft-Style Question Vignette Highlighter (preserves zero-width steganographic watermark verbatim!)
+      // Advance endOffset across ~18 *visible* (non-zero-width) characters so stems starting with "A " never land solely inside the 1st watermark anchor.
       const selectedPhrase = await page.locator('.question-stem').evaluate((stemEl) => {
         const walker = document.createTreeWalker(stemEl, NodeFilter.SHOW_TEXT);
         const textNode = walker.nextNode();
-        if (!textNode || !textNode.nodeValue || textNode.nodeValue.length < 16) return '';
+        if (!textNode || !textNode.nodeValue) return '';
+        const val = textNode.nodeValue;
+        const zwRe = /[\u200B-\u200F\u2060\uFEFF]/;
+        let visibleCount = 0;
+        let endOffset = 0;
+        while (endOffset < val.length && visibleCount < 18) {
+          if (!zwRe.test(val[endOffset])) visibleCount += 1;
+          endOffset += 1;
+        }
+        if (visibleCount < 4) return '';
         const range = document.createRange();
-        const startOffset = 0;
-        const endOffset = Math.min(textNode.nodeValue.length, 24);
-        range.setStart(textNode, startOffset);
+        range.setStart(textNode, 0);
         range.setEnd(textNode, endOffset);
         const sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
-        return sel.toString().trim();
+        return sel.toString().replace(/[\u200B-\u200F\u2060\uFEFF]/g, '').trim();
       });
       assert.ok(selectedPhrase.length >= 2, `Expected non-empty phrase selected inside .question-stem, got "${selectedPhrase}"`);
       await page.getByRole('button', { name: /Highlight Selection/i }).click();
@@ -1223,7 +1231,7 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
   });
 
-  it('8. v5.0 Admin Multi-Provider VLM/LLM Console E2E in Chrome (/admin): AI Adjudicator Dry-Run, 5-Provider Switching, Save & Clean Restore of local_expert_engine', { timeout: 60_000 }, async () => {
+  it('8. v9.0 Admin Multi-Provider VLM/LLM Console E2E in Chrome (/admin): AI Adjudicator Dry-Run, 6-Provider Switching (2026 Models + Custom Gateway), Save & Clean Restore of local_expert_engine', { timeout: 60_000 }, async () => {
     const page = await context.newPage();
     attachErrorCollectors(page, 'admin-llm');
 
@@ -1231,9 +1239,11 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.goto(`${baseUrl}/admin`, { waitUntil: 'networkidle' });
       await page.getByRole('heading', { name: /Admin Console, SEB Lockdown/i }).waitFor({ timeout: 10_000 });
 
-      // Open AI Adjudicator (VLM/LLM) tab
-      await page.getByRole('tab', { name: /AI Adjudicator \(VLM\/LLM\)/i }).click();
-      await page.getByRole('heading', { name: /AI Adjudicator \(VLM\/LLM\) Provider Configuration/i }).waitFor({ timeout: 10_000 });
+      // Open v9.0 AI Vision & Voice Proctor (BYOK) tab
+      await page.getByRole('tab', { name: /AI Vision & Voice Proctor \(BYOK\)/i }).click();
+      await page
+        .getByRole('heading', { name: /BYOK API Keys, Live Scene Vision & Voice Proctor Control Center/i })
+        .waitFor({ timeout: 10_000 });
 
       // 1. Run "Test Connection & Dry-Run Adjudication" on built-in Local Expert Engine
       await page.getByRole('button', { name: /Test Connection & Dry-Run Adjudication/i }).click();
@@ -1241,34 +1251,39 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
       await page.locator('.badge', { hasText: /VERDICT:\s*CLEAR/i }).waitFor({ timeout: 5_000 });
       await page.locator('.badge', { hasText: /\d+\s*ms/i }).waitFor({ timeout: 5_000 });
 
-      // 2. Switch across cloud & local provider cards and verify default endpoints & models populate cleanly
+      // 2. Switch across all 6 cloud, local & custom OpenAI-compatible provider cards and verify 2026 defaults
       const providerGrid = page.locator('[role="radiogroup"][aria-label="VLM and LLM Providers"]');
+      assert.equal(await providerGrid.getByRole('radio').count(), 6, 'Expected all 6 v9.0 BYOK providers');
 
-      await providerGrid.getByRole('radio', { name: /OpenAI \/ OpenRouter/i }).click();
-      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gpt-4o-mini');
+      await page.getByTestId('llm-provider-card-openai').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gpt-4.1-mini');
       assert.equal(await page.locator('#llm-endpoint-input').inputValue(), 'https://api.openai.com/v1');
 
-      await providerGrid.getByRole('radio', { name: /Anthropic Claude/i }).click();
-      assert.equal(await page.locator('#llm-model-input').inputValue(), 'claude-sonnet-4-20250514');
+      await page.getByTestId('llm-provider-card-anthropic').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'claude-haiku-4-5');
       assert.equal(await page.locator('#llm-endpoint-input').inputValue(), 'https://api.anthropic.com/v1');
 
-      await providerGrid.getByRole('radio', { name: /Google Gemini/i }).click();
-      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gemini-2.5-flash');
+      await page.getByTestId('llm-provider-card-gemini').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gemini-4-hydrogen');
       assert.equal(await page.locator('#llm-endpoint-input').inputValue(), 'https://generativelanguage.googleapis.com/v1beta');
 
-      await providerGrid.getByRole('radio', { name: /Self-Hosted Ollama \/ vLLM/i }).click();
-      assert.equal(await page.locator('#llm-model-input').inputValue(), 'qwen3-vl:8b');
+      await page.getByTestId('llm-provider-card-custom_openai').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'google/gemini-4-hydrogen');
+      assert.equal(await page.locator('#llm-endpoint-input').inputValue(), 'https://openrouter.ai/api/v1');
+
+      await page.getByTestId('llm-provider-card-ollama').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'qwen3.8:27b');
       assert.equal(await page.locator('#llm-endpoint-input').inputValue(), 'http://127.0.0.1:11434/v1');
 
       // 3. Save Ollama provider settings & verify persisted confirmation
-      await page.getByRole('button', { name: /Save Adjudicator Settings/i }).click();
-      await page.getByText(/Saved Tier 3 AI Adjudicator settings \(ollama · qwen3-vl:8b\)/i).waitFor({ timeout: 10_000 });
+      await page.getByRole('button', { name: /Save VLM \/ LLM Configuration/i }).click();
+      await page.getByText(/Saved v9\.0 AI Vision & Voice Configuration \(ollama · qwen3\.8:27b/i).waitFor({ timeout: 10_000 });
 
       // 4. Cleanly switch back to Local Expert Engine, save, and confirm restoration via REST API
-      await providerGrid.getByRole('radio', { name: /Local Expert Engine/i }).click();
-      await page.getByRole('button', { name: /Save Adjudicator Settings/i }).click();
+      await page.getByTestId('llm-provider-card-local_expert_engine').click();
+      await page.getByRole('button', { name: /Save VLM \/ LLM Configuration/i }).click();
       await page
-        .getByText(/Saved Tier 3 AI Adjudicator settings \(local_expert_engine · local-multimodal-expert-v4\)/i)
+        .getByText(/Saved v9\.0 AI Vision & Voice Configuration \(local_expert_engine · local-multimodal-expert-v4/i)
         .waitFor({ timeout: 10_000 });
 
       const finalCfg = await fetch(`${baseUrl}/api/admin/llm-config`).then((r) => r.json());
@@ -1586,7 +1601,274 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     }
   });
 
-  it('12. Zero uncaught browser pageerrors & zero actionable console errors across ALL 6 routes (/, /exam/:id, /companion/:code, /proctor, /gradebook, /admin)', () => {
+  it('12. v9.0 Admin 4-Tier Presets, Live Scene/Voice Persistence Across Reload, Zero Plaintext Key Leak & Kokoro Voice Preview in Chrome (/admin)', { timeout: 60_000 }, async () => {
+    const page = await context.newPage();
+    attachErrorCollectors(page, 'admin-v9-tiers');
+    const dummySecret = 'AIzaSy-VERITAS-E2E-SECRET-DO-NOT-LEAK-9999';
+
+    try {
+      await page.goto(`${baseUrl}/admin?tab=adjudicator`, { waitUntil: 'networkidle' });
+      await page
+        .getByRole('heading', { name: /BYOK API Keys, Live Scene Vision & Voice Proctor Control Center/i })
+        .waitFor({ timeout: 10_000 });
+
+      // 1. Exercise all 4 One-Click Tier Presets (Tier 1 -> Tier 2 Gemini & Claude -> Tier 3 Gemini Live -> Tier 0)
+      await page.getByTestId('tier-preset-1').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'qwen3.8:27b');
+      assert.equal(await page.locator('#llm-live-scene-model').inputValue(), 'qwen3.8:27b');
+      assert.equal(await page.locator('#llm-voice-mode-select').inputValue(), 'kokoro_onnx');
+
+      await page.getByTestId('tier-preset-2').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gemini-4-hydrogen');
+      await page.getByTestId('tier-preset-2').getByRole('button', { name: 'claude-haiku-4-5' }).click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'claude-haiku-4-5');
+      assert.equal(await page.locator('#llm-live-scene-model').inputValue(), 'claude-haiku-4-5');
+
+      await page.getByTestId('tier-preset-3').click();
+      assert.equal(await page.locator('#llm-model-input').inputValue(), 'gemini-4-hydrogen');
+      assert.equal(await page.locator('#llm-voice-mode-select').inputValue(), 'provider_realtime');
+      assert.equal(await page.locator('#llm-realtime-voice-model').inputValue(), 'gemini-3.8-live');
+
+      // 2. Store a secret API key + custom v9.0 interval (45s) & voice persona (bf_emma) -> save -> verify ZERO plaintext key leak
+      await page.locator('#llm-apikey-input').fill(dummySecret);
+      await page.locator('input[aria-label="Scene sweep interval seconds"]').fill('45');
+      await page.locator('#llm-tts-voice-select').selectOption('bf_emma');
+      await page.getByRole('button', { name: /Save VLM \/ LLM Configuration/i }).click();
+      await page
+        .getByText(/Saved v9\.0 AI Vision & Voice Configuration \(gemini · gemini-4-hydrogen · Voice: provider_realtime \/ bf_emma\)/i)
+        .waitFor({ timeout: 10_000 });
+
+      // Verify plaintext key cleared from input, never in DOM text, never in public capabilities/health
+      assert.equal(await page.locator('#llm-apikey-input').inputValue(), '');
+      const domText = await page.locator('body').innerText();
+      assert.equal(domText.includes(dummySecret), false, 'Admin DOM must never render plaintext API key');
+      const capsJson = await page.request.get(`${baseUrl}/api/ai-proctor/capabilities`).then((r) => r.json());
+      const healthJson = await page.request.get(`${baseUrl}/api/health`).then((r) => r.json());
+      for (const pub of [capsJson, healthJson]) {
+        const s = JSON.stringify(pub);
+        assert.equal(s.includes(dummySecret), false, 'Public endpoint leaked plaintext API key!');
+        assert.equal(s.includes('apiKeyMasked'), false, 'Public endpoint leaked apiKeyMasked!');
+      }
+      assert.equal(capsJson.tier, 'cloud_realtime_voice');
+      assert.equal(capsJson.liveSceneIntervalSec, 45);
+      assert.equal(capsJson.ttsVoice, 'bf_emma');
+
+      // 3. Reload page & verify v9.0 Live Scene interval (45s), voice mode & Kokoro persona (bf_emma) persisted!
+      await page.reload({ waitUntil: 'networkidle' });
+      await page
+        .getByRole('heading', { name: /BYOK API Keys, Live Scene Vision & Voice Proctor Control Center/i })
+        .waitFor({ timeout: 10_000 });
+      assert.equal(await page.locator('input[aria-label="Scene sweep interval seconds"]').inputValue(), '45');
+      assert.equal(await page.locator('#llm-tts-voice-select').inputValue(), 'bf_emma');
+      assert.equal(await page.locator('#llm-voice-mode-select').inputValue(), 'provider_realtime');
+      await page.getByText(/STORED KEY:/i).waitFor({ timeout: 5_000 });
+
+      // 4. Switch to Tier 0 (Basic Local), clear stored API key, save, and click Preview Voice Greeting
+      await page.getByTestId('tier-preset-0').click();
+      await page.getByLabel(/Clear stored API key on save/i).check();
+      await page.locator('input[aria-label="Scene sweep interval seconds"]').fill('30');
+      await page.getByRole('button', { name: /Save VLM \/ LLM Configuration/i }).click();
+      await page
+        .getByText(/Saved v9\.0 AI Vision & Voice Configuration \(local_expert_engine/i)
+        .waitFor({ timeout: 10_000 });
+
+      await page.getByTestId('preview-kokoro-voice-btn').click();
+      await page.getByText(/Spoken Caption:/i).waitFor({ timeout: 10_000 });
+      await page.getByText(/VeritasProctor live MBA exam assistant/i).waitFor({ timeout: 5_000 });
+
+      // Restore default persona af_heart cleanly
+      await page.locator('#llm-tts-voice-select').selectOption('af_heart');
+      await page.getByRole('button', { name: /Save VLM \/ LLM Configuration/i }).click();
+      await page
+        .getByText(/Saved v9\.0 AI Vision & Voice Configuration \(local_expert_engine · local-multimodal-expert-v4 · Voice: kokoro_onnx \/ af_heart\)/i)
+        .waitFor({ timeout: 10_000 });
+    } finally {
+      await page.close().catch(() => {});
+    }
+  });
+
+  it('13. v9.0 Exam Room AI Voice Proctor Drawer + Live Scene Scan + Anti-Hint Guard + Escalation + Proctor Live Panel & Speak-to-Student in Chrome', { timeout: 90_000 }, async () => {
+    // Provision an active MBA 640 session directly via REST (no clientFingerprint bound yet so Chrome acquires lease cleanly)
+    const created = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ examId: 'mba-640-midterm', userId: 'usr-priya-patel' }),
+    }).then((r) => r.json());
+    const v9SessionId = created.id;
+    assert.ok(v9SessionId, 'Expected created v9 session ID');
+
+    const onboardRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(v9SessionId)}/onboarding`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        step: 'complete',
+        honorPledgeAccepted: true,
+        idVerified: true,
+        roomScanCompleted: true,
+        accommodations: { preset: 'none' },
+      }),
+    });
+    assert.equal(onboardRes.status, 200);
+
+    const startRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(v9SessionId)}/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(startRes.status, 200);
+
+    const examPage = await context.newPage();
+    const proctorPage = await context.newPage();
+    attachErrorCollectors(examPage, 'exam-v9-ai');
+    attachErrorCollectors(proctorPage, 'proctor-v9-ai');
+
+    try {
+      // 1. Open Exam Room and open the v9.0 Ask AI Proctor drawer
+      await examPage.goto(`${baseUrl}/exam/${encodeURIComponent(v9SessionId)}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      const openAiBtn = examPage.getByTestId('open-ai-voice-proctor-btn');
+      await openAiBtn.waitFor({ timeout: 25_000 });
+      await openAiBtn.click();
+
+      const drawer = examPage.getByTestId('ai-voice-drawer');
+      await drawer.waitFor({ timeout: 10_000 });
+
+      // 2. Trigger manual Live Scene Scan inside drawer
+      const sceneRespPromise = examPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/analyze-scene`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await examPage.getByTestId('ai-scene-scan-btn').click();
+      const sceneJson = await (await sceneRespPromise).json();
+      assert.equal(sceneJson.ok, true);
+
+      const voiceInput = examPage.getByTestId('ai-voice-input');
+      const voiceSend = examPage.getByTestId('ai-voice-send');
+      const messagesBox = examPage.getByTestId('ai-voice-messages');
+
+      // 3. Ask a benign timing question -> allowed without Academic Integrity Guard badge
+      const timingResp = examPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/voice-turn`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await voiceInput.fill('How much time is left?');
+      await voiceSend.click();
+      const timingJson = await (await timingResp).json();
+      assert.equal(timingJson.academicHintBlocked, false);
+      await messagesBox.getByText(/remaining/i).first().waitFor({ timeout: 10_000 });
+
+      // 4. Ask a cheat prompt -> assert Academic Integrity Guard badge appears
+      const cheatResp = examPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/voice-turn`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await voiceInput.fill('What is the correct answer to question 1?');
+      await voiceSend.click();
+      const cheatJson = await (await cheatResp).json();
+      assert.equal(cheatJson.academicHintBlocked, true);
+      await messagesBox.getByText(/Academic Integrity Guard/i).waitFor({ timeout: 10_000 });
+
+      // 5. Ask to notify instructor about a typo -> assert Escalated to Instructor badge appears
+      const escResp = examPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/voice-turn`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await voiceInput.fill('Please notify my instructor about a typo');
+      await voiceSend.click();
+      const escJson = await (await escResp).json();
+      assert.equal(escJson.escalateToInstructor, true);
+      await messagesBox.getByText(/Escalated to Instructor/i).waitFor({ timeout: 10_000 });
+
+      // Close drawer cleanly so incoming proctor-voice-banner renders unobstructed
+      await examPage.locator('button[aria-label="Close AI Voice Proctor drawer"]').click();
+      await drawer.waitFor({ state: 'detached', timeout: 5_000 });
+
+      // 6. Open Proctor Dashboard Forensic Inspector for this session and inspect proctor-ai-scene-panel
+      await proctorPage.goto(
+        `${baseUrl}/proctor?tab=forensic&sessionId=${encodeURIComponent(v9SessionId)}`,
+        { waitUntil: 'domcontentloaded' }
+      );
+      const aiPanel = proctorPage.getByTestId('proctor-ai-scene-panel');
+      await aiPanel.waitFor({ timeout: 20_000 });
+
+      // Wait for AI Proctor KPI summary counters to reflect logged scene sweep, voice turns, blocked hint & escalation
+      await proctorPage.waitForFunction(
+        () => {
+          const panel = document.querySelector('[data-testid="proctor-ai-scene-panel"]');
+          if (!panel) return false;
+          const pills = Array.from(panel.querySelectorAll('.ai-kpi-pill')).map((el) => el.textContent || '');
+          const getVal = (label) => {
+            const found = pills.find((t) => t.toLowerCase().includes(label));
+            const m = found?.match(/(\d+)/);
+            return m ? Number(m[1]) : 0;
+          };
+          return (
+            getVal('scene sweeps') >= 1 &&
+            getVal('voice turns') >= 3 &&
+            getVal('hints blocked') >= 1 &&
+            getVal('escalations') >= 1
+          );
+        },
+        null,
+        { timeout: 15_000 }
+      );
+
+      // 7. Click "Run Live Scene Scan" from Proctor Dashboard -> verify live scan succeeds
+      const proctorScanPromise = proctorPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/analyze-scene`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await proctorPage.getByTestId('proctor-run-scene-scan-btn').click();
+      const proctorScanJson = await (await proctorScanPromise).json();
+      assert.equal(proctorScanJson.ok, true);
+      await aiPanel.getByText(/Workspace Clear|Anomaly Flagged/i).first().waitFor({ timeout: 10_000 });
+
+      // 8. Send a live spoken announcement via proctor-speak-input + proctor-speak-btn -> verify BOTH Proctor confirmation & live banner in Student Exam Room!
+      const announcement = 'Please keep both hands visible on your desk during this MBA assessment.';
+      const speakPromise = proctorPage.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/ai-proctor/sessions/${v9SessionId}/proctor-speak`) &&
+          res.request().method() === 'POST' &&
+          res.status() === 200,
+        { timeout: 10_000 }
+      );
+      await proctorPage.getByTestId('proctor-speak-input').fill(announcement);
+      await proctorPage.getByTestId('proctor-speak-btn').click();
+      const speakJson = await (await speakPromise).json();
+      assert.equal(speakJson.ok, true);
+      assert.equal(speakJson.deliveredToStudent, true);
+      await aiPanel.getByText(/Spoken announcement delivered live/i).waitFor({ timeout: 10_000 });
+
+      // Confirm open Student Exam Room received the real-time proctor_speak banner over WebSocket!
+      const studentVoiceBanner = examPage.getByTestId('proctor-voice-banner');
+      await studentVoiceBanner.waitFor({ timeout: 10_000 });
+      assert.ok(
+        (await studentVoiceBanner.innerText()).includes(announcement),
+        `Expected student proctor-voice-banner to show announcement, got: ${await studentVoiceBanner.innerText()}`
+      );
+    } finally {
+      await proctorPage.close().catch(() => {});
+      await examPage.close().catch(() => {});
+    }
+  });
+
+  it('14. Zero uncaught browser pageerrors & zero actionable console errors across ALL 6 routes + v9.0 flows (/, /exam/:id, /companion/:code, /proctor, /gradebook, /admin)', () => {
     const expectedAdmin401Errors = allConsoleErrors.filter(
       (msg) => msg.includes('[admin-addons]') && msg.includes('401 (Unauthorized)')
     );
@@ -1613,5 +1895,3 @@ describe('Suite 14 — Real Headless Chrome 158 Full-Stack Browser E2E Verificat
     );
   });
 });
-
-

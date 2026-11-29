@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Sliders,
   Shield,
@@ -30,9 +30,14 @@ import {
   Eye,
   Zap,
   Smartphone,
+  Volume2,
+  Radio,
+  Camera,
+  Headphones,
 } from 'lucide-react';
 import { STRICTNESS_PROFILES } from '@shared/constants.js';
 import { api } from '../engines/apiClient.js';
+import { VoiceProctorEngine, KOKORO_VOICES } from '../engines/voiceProctorEngine.js';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 const EXTENSION_PROVENANCE_SALT = 'veritas-browser-guard-v4.0.0-southern-college';
@@ -42,63 +47,143 @@ const VALID_ADMIN_TABS = new Set(['builder', 'adjudicator', 'models', 'addons', 
 const FALLBACK_LLM_PROVIDERS = [
   {
     id: 'local_expert_engine',
-    label: 'Local Expert Engine',
+    label: 'Local Expert Engine — Built-In Zero-API-Key Basic Tier (Edge ONNX + TCN + Kokoro-82M Voice)',
     shortLabel: 'Local Expert Engine',
     description:
-      'Deterministic spatio-temporal cluster fusion + v4.0 Behavioral Analytics & OS Attestation. Zero external API calls or keys.',
+      'Built-In Zero-API-Key Basic Tier: Edge ONNX + Neuro-Symbolic TCN + Kokoro-82M ONNX Voice + deterministic spatio-temporal cluster fusion. Runs 100% offline with zero API keys.',
     defaultApiUrl: '',
     defaultModel: 'local-multimodal-expert-v4',
-    recommendedModels: ['local-multimodal-expert-v4'],
+    recommendedModels: ['local-multimodal-expert-v4', 'local-edge-scene-v9'],
     requiresApiKey: false,
     supportsVision: false,
-  },
-  {
-    id: 'openai',
-    label: 'OpenAI / OpenRouter',
-    shortLabel: 'OpenAI / OpenRouter',
-    description:
-      'OpenAI-compatible /v1/chat/completions endpoint supporting VLM keyframe inspection & strict JSON adjudication.',
-    defaultApiUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o-mini',
-    recommendedModels: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'openai/gpt-4o-mini'],
-    requiresApiKey: true,
-    supportsVision: true,
-  },
-  {
-    id: 'anthropic',
-    label: 'Anthropic Claude',
-    shortLabel: 'Anthropic Claude',
-    description:
-      'Anthropic /v1/messages endpoint with native base64 keyframe image analysis and institutional audit synthesis.',
-    defaultApiUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
-    recommendedModels: ['claude-sonnet-4-20250514', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
-    requiresApiKey: true,
-    supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
   },
   {
     id: 'gemini',
-    label: 'Google Gemini',
+    label: 'Google Gemini (Multimodal Vision + Live Realtime Voice)',
     shortLabel: 'Google Gemini',
     description:
-      'Google Generative Language API with multimodal inlineData keyframe verification and JSON schema responses.',
+      'Google Generative Language generateContent API with inlineData vision/audio inspection and Gemini Live WebSocket real-time voice.',
     defaultApiUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-flash',
-    recommendedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    defaultModel: 'gemini-4-hydrogen',
+    recommendedModels: [
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-pro',
+    ],
     requiresApiKey: true,
     supportsVision: true,
+    supportsAudioInput: true,
+    supportsRealtimeVoice: true,
+    realtimeVoiceModels: [
+      'gemini-3.8-live',
+      'gemini-3.8-live-extended-thinking',
+      'gemini-3.1-flash-live-preview',
+    ],
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude (Messages API + Vision)',
+    shortLabel: 'Anthropic Claude',
+    description:
+      'Anthropic /v1/messages endpoint with native base64 keyframe image blocks (anthropic-version: 2023-06-01).',
+    defaultApiUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-haiku-4-5',
+    recommendedModels: [
+      'claude-haiku-4-5',
+      'claude-haiku-4-5-20251001',
+      'claude-sonnet-4-5',
+      'claude-sonnet-4-20250514',
+    ],
+    requiresApiKey: true,
+    supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI (GPT-4.1 Vision + Realtime WebRTC Voice)',
+    shortLabel: 'OpenAI',
+    description:
+      'OpenAI /v1/chat/completions endpoint supporting multimodal keyframe image_url blocks, TTS synthesis, and Realtime WebRTC voice.',
+    defaultApiUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4.1-mini',
+    recommendedModels: ['gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o-mini', 'gpt-4o'],
+    requiresApiKey: true,
+    supportsVision: true,
+    supportsAudioInput: true,
+    supportsRealtimeVoice: true,
+    realtimeVoiceModels: [
+      'gpt-realtime-2.1-mini',
+      'gpt-realtime-2.1',
+      'gpt-4o-mini-realtime-preview',
+    ],
   },
   {
     id: 'ollama',
-    label: 'Self-Hosted Ollama / vLLM',
+    label: 'Self-Hosted Ollama / vLLM (Local VLM)',
     shortLabel: 'Self-Hosted Ollama / vLLM',
     description:
-      'On-premise FERPA-isolated campus GPU server running open-weights VLMs (Qwen3-VL, Llama 3.2 Vision, Pixtral).',
+      'On-premise FERPA-isolated OpenAI-compatible /v1/chat/completions server for Qwen3.8, Qwen3.5, Qwen3-VL, Gemma 3, or Llama 3.2 Vision.',
     defaultApiUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen3-vl:8b',
-    recommendedModels: ['qwen3-vl:8b', 'llama3.2-vision', 'qwen2.5vl:7b', 'llava:13b'],
+    defaultModel: 'qwen3.8:27b',
+    recommendedModels: [
+      'qwen3.8:27b',
+      'qwen3.5:27b',
+      'qwen3-vl:8b',
+      'gemma3:27b',
+      'llama3.2-vision',
+      'qwen2.5vl:7b',
+    ],
     requiresApiKey: false,
     supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
+  },
+  {
+    id: 'custom_openai',
+    label: 'Custom OpenAI-Compatible Gateway (OpenRouter / Lunar.dev / LiteLLM)',
+    shortLabel: 'Custom Gateway (OpenRouter / LiteLLM)',
+    description:
+      'OpenAI-compatible /v1/chat/completions gateway for OpenRouter, Lunar.dev, LiteLLM, Groq, or custom institutional AI proxies with vision support.',
+    defaultApiUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-4-hydrogen',
+    recommendedModels: [
+      'google/gemini-4-hydrogen',
+      'anthropic/claude-haiku-4.5',
+      'openai/gpt-4.1-mini',
+      'qwen/qwen3.5-27b',
+    ],
+    requiresApiKey: true,
+    supportsVision: true,
+    supportsAudioInput: false,
+    supportsRealtimeVoice: false,
+    realtimeVoiceModels: [],
+  },
+];
+
+const LIVE_VOICE_MODE_OPTIONS = [
+  {
+    value: 'kokoro_onnx',
+    label: 'Kokoro-82M ONNX Local Neural TTS (Zero API Cost · Web Speech Fallback)',
+  },
+  {
+    value: 'provider_realtime',
+    label: 'Provider Realtime Voice & Vision (Gemini 3.8 Live WS / OpenAI Realtime WebRTC)',
+  },
+  {
+    value: 'provider_tts',
+    label: 'Provider Neural TTS (OpenAI gpt-4o-mini-tts + Kokoro Fallback)',
+  },
+  {
+    value: 'browser_speech',
+    label: 'Browser Web Speech API Only (Ultra-Lightweight)',
   },
 ];
 
@@ -319,7 +404,7 @@ export default function AdminConsole({ navigate }) {
   const [visualDecodeResult, setVisualDecodeResult] = useState(null);
   const [loadingVisualSample, setLoadingVisualSample] = useState(false);
 
-  // Tab (v5.0): Multi-Provider Tier 3 AI Adjudicator (VLM/LLM) Configuration state
+  // Tab (v9.0): Tiered BYOK API Keys, Live Scene Vision & Voice Proctor Control Center state
   const [llmProviders, setLlmProviders] = useState(FALLBACK_LLM_PROVIDERS);
   const [llmLoading, setLlmLoading] = useState(false);
   const [llmForm, setLlmForm] = useState({
@@ -328,6 +413,15 @@ export default function AdminConsole({ navigate }) {
     model: 'local-multimodal-expert-v4',
     sendKeyframes: false,
     enabled: false,
+    liveSceneMonitoringEnabled: true,
+    liveSceneIntervalSec: 30,
+    liveSceneModel: '',
+    liveVoiceEnabled: true,
+    liveVoiceMode: 'kokoro_onnx',
+    realtimeVoiceModel: '',
+    ttsVoice: 'af_heart',
+    proactiveSpokenCoaching: true,
+    strictAntiHintGuard: true,
   });
   const [llmApiKeyInput, setLlmApiKeyInput] = useState('');
   const [llmClearApiKey, setLlmClearApiKey] = useState(false);
@@ -338,6 +432,13 @@ export default function AdminConsole({ navigate }) {
   const [llmSaveErr, setLlmSaveErr] = useState('');
   const [llmTesting, setLlmTesting] = useState(false);
   const [llmTestResult, setLlmTestResult] = useState(null);
+  const [aiCapabilities, setAiCapabilities] = useState(null);
+  const [voicePreviewState, setVoicePreviewState] = useState({
+    speaking: false,
+    engineUsed: '',
+    caption: '',
+  });
+  const previewVoiceEngineRef = useRef(null);
 
   // Tab (v7.0): Privacy, FERPA & Media Retention Governance state
   const [retentionLoading, setRetentionLoading] = useState(false);
@@ -421,15 +522,46 @@ export default function AdminConsole({ navigate }) {
     if (Array.isArray(cfg.availableProviders) && cfg.availableProviders.length > 0) {
       setLlmProviders(cfg.availableProviders);
     }
+    const providerId = cfg.provider || 'local_expert_engine';
+    const defaultRt =
+      providerId === 'gemini'
+        ? 'gemini-3.8-live'
+        : providerId === 'openai'
+        ? 'gpt-realtime-2.1-mini'
+        : '';
     setLlmForm({
-      provider: cfg.provider || 'local_expert_engine',
+      provider: providerId,
       apiUrl: cfg.apiUrl ?? '',
       model: cfg.model || 'local-multimodal-expert-v4',
       sendKeyframes: Boolean(cfg.sendKeyframes),
       enabled: Boolean(cfg.enabled),
+      liveSceneMonitoringEnabled:
+        cfg.liveSceneMonitoringEnabled !== undefined ? Boolean(cfg.liveSceneMonitoringEnabled) : true,
+      liveSceneIntervalSec: Math.max(15, Math.min(120, Number(cfg.liveSceneIntervalSec) || 30)),
+      liveSceneModel: cfg.liveSceneModel ?? '',
+      liveVoiceEnabled:
+        cfg.liveVoiceEnabled !== undefined ? Boolean(cfg.liveVoiceEnabled) : true,
+      liveVoiceMode: cfg.liveVoiceMode || 'kokoro_onnx',
+      realtimeVoiceModel: cfg.realtimeVoiceModel || defaultRt,
+      ttsVoice: cfg.ttsVoice || 'af_heart',
+      proactiveSpokenCoaching:
+        cfg.proactiveSpokenCoaching !== undefined ? Boolean(cfg.proactiveSpokenCoaching) : true,
+      strictAntiHintGuard:
+        cfg.strictAntiHintGuard !== undefined ? Boolean(cfg.strictAntiHintGuard) : true,
     });
     setLlmHasApiKey(Boolean(cfg.hasApiKey));
     setLlmApiKeyMasked(cfg.apiKeyMasked || '');
+  };
+
+  const loadAiCapabilities = async () => {
+    try {
+      const caps = await api.getAiProctorCapabilities();
+      if (caps && typeof caps === 'object') {
+        setAiCapabilities(caps);
+      }
+    } catch {
+      // keep fallback gracefully
+    }
   };
 
   const loadLlmConfig = async () => {
@@ -471,6 +603,7 @@ export default function AdminConsole({ navigate }) {
     loadDownloadsInfo();
     loadSessionsList();
     loadLlmConfig();
+    loadAiCapabilities();
     loadRetentionPolicy();
     api
       .get('/api/lti/config')
@@ -480,6 +613,11 @@ export default function AdminConsole({ navigate }) {
       .get('/api/lti/jwks.json')
       .then((jwks) => setLtiJwks(jwks))
       .catch(() => {});
+
+    return () => {
+      previewVoiceEngineRef.current?.destroy?.();
+      previewVoiceEngineRef.current = null;
+    };
   }, []);
 
   const selectExamForEdit = (exam) => {
@@ -979,7 +1117,7 @@ export default function AdminConsole({ navigate }) {
     }
   };
 
-  // v5.0 Multi-Provider VLM/LLM Adjudicator Configuration Handlers
+  // v9.0 Tiered BYOK + Live Scene Vision + Real-Time Voice Proctor Configuration Handlers
   const activeLlmProviderSpec =
     llmProviders.find((p) => p.id === llmForm.provider) ||
     FALLBACK_LLM_PROVIDERS.find((p) => p.id === llmForm.provider) ||
@@ -991,17 +1129,158 @@ export default function AdminConsole({ navigate }) {
       FALLBACK_LLM_PROVIDERS.find((p) => p.id === providerId);
     if (!spec) return;
     const isLocal = spec.id === 'local_expert_engine';
+    const nextRealtimeModel =
+      spec.id === 'gemini'
+        ? 'gemini-3.8-live'
+        : spec.id === 'openai'
+        ? 'gpt-realtime-2.1-mini'
+        : '';
     setLlmForm((prev) => ({
       ...prev,
       provider: spec.id,
       apiUrl: spec.defaultApiUrl ?? '',
       model: spec.defaultModel ?? '',
       enabled: !isLocal,
-      sendKeyframes: spec.supportsVision ? prev.sendKeyframes : false,
+      sendKeyframes: spec.supportsVision ? true : false,
+      liveSceneModel: isLocal || spec.id !== prev.provider ? '' : prev.liveSceneModel,
+      liveVoiceMode:
+        !spec.supportsRealtimeVoice && prev.liveVoiceMode === 'provider_realtime'
+          ? 'kokoro_onnx'
+          : prev.liveVoiceMode,
+      realtimeVoiceModel: nextRealtimeModel,
     }));
     setLlmSaveMsg('');
     setLlmSaveErr('');
     setLlmTestResult(null);
+  };
+
+  const applyTierPreset = (tierKey, subProvider = null) => {
+    setLlmSaveMsg('');
+    setLlmSaveErr('');
+    setLlmTestResult(null);
+
+    if (tierKey === 'tier0') {
+      setLlmForm((prev) => ({
+        ...prev,
+        provider: 'local_expert_engine',
+        enabled: false,
+        apiUrl: '',
+        model: 'local-multimodal-expert-v4',
+        sendKeyframes: false,
+        liveSceneMonitoringEnabled: true,
+        liveSceneModel: '',
+        liveVoiceEnabled: true,
+        liveVoiceMode: 'kokoro_onnx',
+        realtimeVoiceModel: '',
+      }));
+      return;
+    }
+
+    if (tierKey === 'tier1') {
+      setLlmForm((prev) => ({
+        ...prev,
+        provider: 'ollama',
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen3.8:27b',
+        sendKeyframes: true,
+        liveSceneMonitoringEnabled: true,
+        liveSceneModel: 'qwen3.8:27b',
+        liveVoiceEnabled: true,
+        liveVoiceMode: 'kokoro_onnx',
+        realtimeVoiceModel: '',
+      }));
+      return;
+    }
+
+    if (tierKey === 'tier2') {
+      const target = subProvider || 'gemini';
+      const cloudPresetMap = {
+        gemini: {
+          provider: 'gemini',
+          apiUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          model: 'gemini-4-hydrogen',
+          liveSceneModel: 'gemini-4-hydrogen',
+          realtimeVoiceModel: 'gemini-3.8-live',
+        },
+        anthropic: {
+          provider: 'anthropic',
+          apiUrl: 'https://api.anthropic.com/v1',
+          model: 'claude-haiku-4-5',
+          liveSceneModel: 'claude-haiku-4-5',
+          realtimeVoiceModel: '',
+        },
+        openai: {
+          provider: 'openai',
+          apiUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4.1-mini',
+          liveSceneModel: 'gpt-4.1-mini',
+          realtimeVoiceModel: 'gpt-realtime-2.1-mini',
+        },
+        custom_openai: {
+          provider: 'custom_openai',
+          apiUrl: 'https://openrouter.ai/api/v1',
+          model: 'google/gemini-4-hydrogen',
+          liveSceneModel: 'google/gemini-4-hydrogen',
+          realtimeVoiceModel: '',
+        },
+      };
+      const picked = cloudPresetMap[target] || cloudPresetMap.gemini;
+      setLlmForm((prev) => ({
+        ...prev,
+        ...picked,
+        enabled: true,
+        sendKeyframes: true,
+        liveSceneMonitoringEnabled: true,
+        liveVoiceEnabled: true,
+        liveVoiceMode: 'kokoro_onnx',
+      }));
+      return;
+    }
+
+    if (tierKey === 'tier3') {
+      const useOpenAi = subProvider === 'openai';
+      setLlmForm((prev) => ({
+        ...prev,
+        provider: useOpenAi ? 'openai' : 'gemini',
+        enabled: true,
+        apiUrl: useOpenAi
+          ? 'https://api.openai.com/v1'
+          : 'https://generativelanguage.googleapis.com/v1beta',
+        model: useOpenAi ? 'gpt-4.1-mini' : 'gemini-4-hydrogen',
+        sendKeyframes: true,
+        liveSceneMonitoringEnabled: true,
+        liveSceneModel: useOpenAi ? 'gpt-4.1-mini' : 'gemini-4-hydrogen',
+        liveVoiceEnabled: true,
+        liveVoiceMode: 'provider_realtime',
+        realtimeVoiceModel: useOpenAi ? 'gpt-realtime-2.1-mini' : 'gemini-3.8-live',
+      }));
+    }
+  };
+
+  const buildLlmConfigPayload = () => {
+    const payload = {
+      provider: llmForm.provider,
+      apiUrl: String(llmForm.apiUrl || '').trim(),
+      model: String(llmForm.model || '').trim(),
+      sendKeyframes: Boolean(llmForm.sendKeyframes),
+      enabled: Boolean(llmForm.enabled),
+      liveSceneMonitoringEnabled: Boolean(llmForm.liveSceneMonitoringEnabled),
+      liveSceneIntervalSec: Math.max(15, Math.min(120, Number(llmForm.liveSceneIntervalSec) || 30)),
+      liveSceneModel: String(llmForm.liveSceneModel || '').trim(),
+      liveVoiceEnabled: Boolean(llmForm.liveVoiceEnabled),
+      liveVoiceMode: llmForm.liveVoiceMode || 'kokoro_onnx',
+      realtimeVoiceModel: String(llmForm.realtimeVoiceModel || '').trim(),
+      ttsVoice: llmForm.ttsVoice || 'af_heart',
+      proactiveSpokenCoaching: Boolean(llmForm.proactiveSpokenCoaching),
+      strictAntiHintGuard: Boolean(llmForm.strictAntiHintGuard),
+    };
+    if (llmClearApiKey) {
+      payload.clearApiKey = true;
+    } else if (llmApiKeyInput.trim()) {
+      payload.apiKey = llmApiKeyInput.trim();
+    }
+    return payload;
   };
 
   const handleSaveLlmConfig = async (e) => {
@@ -1010,28 +1289,17 @@ export default function AdminConsole({ navigate }) {
     setLlmSaveMsg('');
     setLlmSaveErr('');
     try {
-      const payload = {
-        provider: llmForm.provider,
-        apiUrl: String(llmForm.apiUrl || '').trim(),
-        model: String(llmForm.model || '').trim(),
-        sendKeyframes: Boolean(llmForm.sendKeyframes),
-        enabled: Boolean(llmForm.enabled),
-      };
-      if (llmClearApiKey) {
-        payload.clearApiKey = true;
-      } else if (llmApiKeyInput.trim()) {
-        payload.apiKey = llmApiKeyInput.trim();
-      }
-
+      const payload = buildLlmConfigPayload();
       const saved = await api.put('/api/admin/llm-config', payload);
       applyLlmConfigResponse(saved);
       setLlmApiKeyInput('');
       setLlmClearApiKey(false);
+      loadAiCapabilities();
       setLlmSaveMsg(
-        `Saved Tier 3 AI Adjudicator settings (${saved.provider} · ${saved.model || 'default model'}).`
+        `Saved v9.0 AI Vision & Voice Configuration (${saved.provider} · ${saved.model || 'default model'} · Voice: ${saved.liveVoiceMode || 'kokoro_onnx'} / ${saved.ttsVoice || 'af_heart'}).`
       );
     } catch (err) {
-      setLlmSaveErr(err?.message || 'Unable to save AI Adjudicator settings.');
+      setLlmSaveErr(err?.message || 'Unable to save VLM / LLM configuration.');
     } finally {
       setLlmSaving(false);
     }
@@ -1042,18 +1310,7 @@ export default function AdminConsole({ navigate }) {
     setLlmTestResult(null);
     setLlmSaveErr('');
     try {
-      const payload = {
-        provider: llmForm.provider,
-        apiUrl: String(llmForm.apiUrl || '').trim(),
-        model: String(llmForm.model || '').trim(),
-        sendKeyframes: Boolean(llmForm.sendKeyframes),
-        enabled: Boolean(llmForm.enabled),
-      };
-      if (llmClearApiKey) {
-        payload.clearApiKey = true;
-      } else if (llmApiKeyInput.trim()) {
-        payload.apiKey = llmApiKeyInput.trim();
-      }
+      const payload = buildLlmConfigPayload();
       const res = await api.post('/api/admin/llm-config/test', payload);
       setLlmTestResult(res);
     } catch (err) {
@@ -1067,6 +1324,55 @@ export default function AdminConsole({ navigate }) {
       });
     } finally {
       setLlmTesting(false);
+    }
+  };
+
+  const handlePreviewKokoroVoice = async () => {
+    const sampleGreeting =
+      'Hello! I am your VeritasProctor live MBA exam assistant for Southern College. Your testing workspace looks clear, and I am ready to help with exam rules, camera framing, or reaching your instructor.';
+
+    if (!previewVoiceEngineRef.current) {
+      previewVoiceEngineRef.current = new VoiceProctorEngine({
+        preferredEngine:
+          llmForm.liveVoiceMode === 'browser_speech' ? 'browser_speech' : 'kokoro_onnx',
+        voiceId: llmForm.ttsVoice || 'af_heart',
+        onStateChange: (st) => {
+          setVoicePreviewState((prev) => ({
+            ...prev,
+            speaking: Boolean(st.isSpeaking),
+            engineUsed: st.activeTtsEngine || prev.engineUsed,
+            caption: st.currentCaption || prev.caption,
+          }));
+        },
+      });
+    }
+
+    const engine = previewVoiceEngineRef.current;
+    engine.setPreferredEngine(
+      llmForm.liveVoiceMode === 'browser_speech' ? 'browser_speech' : 'kokoro_onnx'
+    );
+    engine.setVoiceId(llmForm.ttsVoice || 'af_heart');
+    engine.setKokoroWeightsHint?.(Boolean(aiCapabilities?.kokoroOnnxWeightsLocal));
+    engine.setMuted(false);
+
+    setVoicePreviewState({
+      speaking: true,
+      engineUsed: engine.activeTtsEngine || 'browser_speech_kokoro_ready',
+      caption: sampleGreeting,
+    });
+
+    try {
+      const res = await engine.speak(sampleGreeting, {
+        voiceId: llmForm.ttsVoice || 'af_heart',
+        interrupt: true,
+      });
+      setVoicePreviewState({
+        speaking: false,
+        engineUsed: res?.engineUsed || engine.activeTtsEngine || 'browser_speech_kokoro_ready',
+        caption: sampleGreeting,
+      });
+    } catch {
+      setVoicePreviewState((prev) => ({ ...prev, speaking: false }));
     }
   };
 
@@ -1148,9 +1454,9 @@ export default function AdminConsole({ navigate }) {
           className={`tab-btn ${activeTab === 'adjudicator' ? 'tab-btn--active' : ''}`}
           onClick={() => setActiveTab('adjudicator')}
         >
-          <Brain size={15} /> AI Adjudicator (VLM/LLM)
+          <Brain size={15} /> AI Vision &amp; Voice Proctor (BYOK)
           <span className="badge badge--gold mono" style={{ padding: '1px 6px', fontSize: '0.66rem' }}>
-            v5.0
+            v9.0
           </span>
         </button>
         <button
@@ -1449,343 +1755,881 @@ export default function AdminConsole({ navigate }) {
       )}
 
       {/* =====================================================================
-          TAB (v5.0): MULTI-PROVIDER TIER 3 AI ADJUDICATOR (VLM/LLM) CONFIG
+          TAB (v9.0): TIERED BASIC-TO-ADVANCED BYOK API KEYS, LIVE SCENE VISION & VOICE PROCTOR CONTROL CENTER
          ===================================================================== */}
-      {activeTab === 'adjudicator' && (
-        <div className="stack-lg">
-          <div className="surface-panel surface-panel--accent-top row-between">
-            <div>
-              <div className="page-eyebrow">
-                Tier 3 Contextual Integrity Adjudicator · Multi-Provider VLM &amp; LLM Governance
-              </div>
-              <h2>AI Adjudicator (VLM/LLM) Provider Configuration</h2>
-              <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '820px' }}>
-                Configure Southern College&apos;s Tier 3 post-exam contextual adjudicator across cloud Vision-Language Models or air-gapped campus GPU servers. When external providers are disabled or unreachable, VeritasProctor automatically falls back to the deterministic <strong>Local Expert Engine</strong> with zero downtime.
-              </p>
-            </div>
-            <div className="row-wrap" style={{ gap: '8px' }}>
-              <span className={`badge mono ${llmForm.provider === 'local_expert_engine' || !llmForm.enabled ? 'badge--navy' : 'badge--clear'}`}>
-                {llmForm.provider === 'local_expert_engine' || !llmForm.enabled
-                  ? 'LOCAL EXPERT ENGINE'
-                  : `${String(llmForm.provider).toUpperCase()} ACTIVE`}
-              </span>
-              {llmForm.sendKeyframes && activeLlmProviderSpec?.supportsVision && (
-                <span className="badge badge--gold mono">
-                  <Eye size={12} /> VLM KEYFRAMES ON
-                </span>
-              )}
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={loadLlmConfig}
-                disabled={llmLoading}
-              >
-                <RefreshCw size={13} /> {llmLoading ? 'Syncing...' : 'Reload Config'}
-              </button>
-            </div>
-          </div>
+      {activeTab === 'adjudicator' && (() => {
+        const isTier0Active = llmForm.provider === 'local_expert_engine' || !llmForm.enabled;
+        const isTier1Active = llmForm.enabled && llmForm.provider === 'ollama';
+        const isTier3Active =
+          llmForm.enabled &&
+          (llmForm.provider === 'gemini' || llmForm.provider === 'openai') &&
+          llmForm.liveVoiceMode === 'provider_realtime';
+        const isTier2Active =
+          llmForm.enabled &&
+          ['gemini', 'anthropic', 'openai', 'custom_openai'].includes(llmForm.provider) &&
+          !isTier3Active;
+        const kokoroWeightsStaged = Boolean(aiCapabilities?.kokoroOnnxWeightsLocal);
+        const showRealtimeModelField =
+          llmForm.provider === 'gemini' ||
+          llmForm.provider === 'openai' ||
+          llmForm.liveVoiceMode === 'provider_realtime';
 
-          {/* 5-Provider Selection Cards */}
-          <section className="stack-sm" aria-label="Select AI Adjudicator Provider">
-            <div className="row-between">
-              <span className="form-label">Select Tier 3 Adjudication Provider (5 Institutional Engines)</span>
-              <span className="text-xs text-muted">
-                Selecting a provider loads its verified default endpoint &amp; model identifier.
-              </span>
-            </div>
-            <div className="llm-provider-grid" role="radiogroup" aria-label="VLM and LLM Providers">
-              {llmProviders.map((prov) => {
-                const isSelected = llmForm.provider === prov.id;
-                const displayName =
-                  prov.id === 'local_expert_engine'
-                    ? 'Local Expert Engine'
-                    : prov.id === 'openai'
-                    ? 'OpenAI / OpenRouter'
-                    : prov.id === 'anthropic'
-                    ? 'Anthropic Claude'
-                    : prov.id === 'gemini'
-                    ? 'Google Gemini'
-                    : prov.id === 'ollama'
-                    ? 'Self-Hosted Ollama / vLLM'
-                    : prov.label;
-                return (
-                  <button
-                    key={prov.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    className={`llm-provider-card ${isSelected ? 'llm-provider-card--active' : ''}`}
-                    onClick={() => handleSelectLlmProvider(prov.id)}
-                  >
-                    <div className="row-between" style={{ width: '100%' }}>
-                      <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
-                        {displayName}
-                      </strong>
-                      <span className={`badge mono ${prov.supportsVision ? 'badge--gold' : 'badge--clear'}`} style={{ fontSize: '0.62rem', padding: '1px 6px' }}>
-                        {prov.supportsVision ? 'VLM' : 'OFFLINE'}
-                      </span>
-                    </div>
-                    <div className="mono text-xs" style={{ color: 'var(--accent-navy)', fontWeight: 600 }}>
-                      {prov.defaultModel}
-                    </div>
-                    <p className="text-xs text-muted" style={{ lineHeight: 1.45, textAlign: 'left' }}>
-                      {prov.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Main Provider Parameters & Key Management Form */}
-          <form className="surface-panel surface-panel--gold-top stack-md" onSubmit={handleSaveLlmConfig}>
-            <div className="row-between">
+        return (
+          <div className="stack-lg">
+            {/* Header Panel */}
+            <div className="surface-panel surface-panel--accent-top row-between">
               <div>
-                <h3 style={{ fontSize: '1.15rem' }}>
-                  {activeLlmProviderSpec?.label || llmForm.provider}
-                </h3>
-                <p className="text-xs text-muted" style={{ marginTop: '2px' }}>
-                  Persisted server-side in SQLite (<span className="mono">settings.llm_config</span>). Plaintext API keys are never returned to the browser.
+                <div className="page-eyebrow">
+                  VeritasProctor v9.0 · Tiered Basic-to-Advanced BYOK Governance
+                </div>
+                <h2>BYOK API Keys, Live Scene Vision &amp; Voice Proctor Control Center</h2>
+                <p className="text-sm text-muted" style={{ marginTop: '4px', maxWidth: '860px' }}>
+                  Scale seamlessly from <strong>zero-cost offline Edge ONNX + Kokoro-82M Neural Voice</strong> to campus Ollama VLMs, ultra-fast cloud vision models (Gemini 4 Hydrogen, Claude Haiku 4.5, GPT-4.1 Mini, OpenRouter), or full-duplex <strong>Realtime Voice &amp; Vision</strong>. Automatic local fallback guarantees zero downtime.
                 </p>
               </div>
-              <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={llmForm.enabled}
-                  disabled={llmForm.provider === 'local_expert_engine'}
-                  onChange={(e) => setLlmForm((prev) => ({ ...prev, enabled: e.target.checked }))}
-                />
-                <span>
-                  {llmForm.provider === 'local_expert_engine'
-                    ? 'Built-In Engine Always Active'
-                    : 'Enable External Provider for Tier 3'}
+              <div className="row-wrap" style={{ gap: '8px' }}>
+                <span className={`badge mono ${isTier0Active ? 'badge--clear' : isTier3Active ? 'badge--gold' : 'badge--navy'}`}>
+                  {isTier0Active
+                    ? 'TIER 0 · BASIC LOCAL'
+                    : isTier1Active
+                    ? 'TIER 1 · LOCAL VLM'
+                    : isTier3Active
+                    ? 'TIER 3 · REALTIME VOICE'
+                    : 'TIER 2 · FAST CLOUD VLM'}
                 </span>
-              </label>
+                {llmForm.liveSceneMonitoringEnabled && (
+                  <span className="badge badge--clear mono">
+                    <Camera size={12} /> LIVE SCENE ({llmForm.liveSceneIntervalSec}s)
+                  </span>
+                )}
+                {llmForm.liveVoiceEnabled && (
+                  <span className="badge badge--gold mono">
+                    <Headphones size={12} /> {String(llmForm.liveVoiceMode || 'kokoro_onnx').toUpperCase()}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => {
+                    loadLlmConfig();
+                    loadAiCapabilities();
+                  }}
+                  disabled={llmLoading}
+                >
+                  <RefreshCw size={13} /> {llmLoading ? 'Syncing...' : 'Reload Config'}
+                </button>
+              </div>
             </div>
 
-            {llmSaveMsg && (
-              <div className="callout callout--clear text-sm" role="status">
-                <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
-                <span>{llmSaveMsg}</span>
+            {/* 4 One-Click Tier Preset Buttons */}
+            <section className="stack-sm" aria-label="One-Click Deployment Tier Presets">
+              <div className="row-between">
+                <span className="form-label">
+                  One-Click Deployment Tier Presets (Basic Local → Advanced Realtime)
+                </span>
+                <span className="text-xs text-muted">
+                  Click any tier card to pre-configure provider, fast scene model, and voice transport, then click Save.
+                </span>
               </div>
-            )}
-            {llmSaveErr && (
-              <div className="callout callout--danger text-sm" role="alert">
-                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-                <span>{llmSaveErr}</span>
-              </div>
-            )}
 
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label" htmlFor="llm-model-input">
-                  Model Identifier
+              <div className="tier-preset-grid">
+                {/* Tier 0 */}
+                <div
+                  className={`tier-preset-card ${isTier0Active ? 'tier-preset-card--active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  data-testid="tier-preset-0"
+                  onClick={() => applyTierPreset('tier0')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      applyTierPreset('tier0');
+                    }
+                  }}
+                >
+                  <div className="row-between" style={{ width: '100%' }}>
+                    <span className="badge badge--clear mono" style={{ fontSize: '0.64rem' }}>
+                      TIER 0 · FREE
+                    </span>
+                    <span className="mono text-xs text-muted">$0 / exam</span>
+                  </div>
+                  <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                    Tier 0 · Basic Local (Free)
+                  </strong>
+                  <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                    Zero API keys. Local Expert Engine + Edge ONNX + Kokoro-82M Neural Voice. 100% air-gapped.
+                  </p>
+                  <span className="mono text-xs" style={{ color: 'var(--accent-navy)', marginTop: 'auto' }}>
+                    local_expert_engine · kokoro_onnx
+                  </span>
+                </div>
+
+                {/* Tier 1 */}
+                <div
+                  className={`tier-preset-card ${isTier1Active ? 'tier-preset-card--active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  data-testid="tier-preset-1"
+                  onClick={() => applyTierPreset('tier1')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      applyTierPreset('tier1');
+                    }
+                  }}
+                >
+                  <div className="row-between" style={{ width: '100%' }}>
+                    <span className="badge badge--navy mono" style={{ fontSize: '0.64rem' }}>
+                      TIER 1 · FERPA GPU
+                    </span>
+                    <span className="mono text-xs text-muted">On-Prem</span>
+                  </div>
+                  <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                    Tier 1 · Local VLM (Qwen 3.8 27B)
+                  </strong>
+                  <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                    Self-hosted campus Ollama / vLLM running Qwen 3.8 27B multimodal vision + local Kokoro-82M voice.
+                  </p>
+                  <span className="mono text-xs" style={{ color: 'var(--accent-navy)', marginTop: 'auto' }}>
+                    ollama · qwen3.8:27b · kokoro_onnx
+                  </span>
+                </div>
+
+                {/* Tier 2 */}
+                <div
+                  className={`tier-preset-card ${isTier2Active ? 'tier-preset-card--active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  data-testid="tier-preset-2"
+                  onClick={() => applyTierPreset('tier2', 'gemini')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      applyTierPreset('tier2', 'gemini');
+                    }
+                  }}
+                >
+                  <div className="row-between" style={{ width: '100%' }}>
+                    <span className="badge badge--navy mono" style={{ fontSize: '0.64rem' }}>
+                      TIER 2 · CLOUD VLM
+                    </span>
+                    <span className="mono text-xs text-muted">Fast Vision</span>
+                  </div>
+                  <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                    Tier 2 · Fast Cloud Vision (Gemini 4 Hydrogen / Claude Haiku 4.5)
+                  </strong>
+                  <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                    Low-latency dual-camera cloud vision sweeps paired with zero-cost local Kokoro-82M neural speech.
+                  </p>
+                  <div className="tier-preset-pills" onClick={(e) => e.stopPropagation()}>
+                    {[
+                      { id: 'gemini', label: 'gemini-4-hydrogen' },
+                      { id: 'anthropic', label: 'claude-haiku-4-5' },
+                      { id: 'openai', label: 'gpt-4.1-mini' },
+                      { id: 'custom_openai', label: 'OpenRouter' },
+                    ].map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        className={`v3-pill mono ${
+                          isTier2Active && llmForm.provider === pill.id ? 'v3-pill--worker' : ''
+                        }`}
+                        style={{ cursor: 'pointer', fontSize: '0.64rem' }}
+                        onClick={() => applyTierPreset('tier2', pill.id)}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Tier 3 */}
+                <div
+                  className={`tier-preset-card ${isTier3Active ? 'tier-preset-card--active' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  data-testid="tier-preset-3"
+                  onClick={() => applyTierPreset('tier3', 'gemini')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      applyTierPreset('tier3', 'gemini');
+                    }
+                  }}
+                >
+                  <div className="row-between" style={{ width: '100%' }}>
+                    <span className="badge badge--gold mono" style={{ fontSize: '0.64rem' }}>
+                      TIER 3 · LIVE AUDIO
+                    </span>
+                    <span className="mono text-xs text-muted">Full Duplex</span>
+                  </div>
+                  <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                    Tier 3 · Realtime Voice &amp; Vision (Gemini 3.8 Live / OpenAI Realtime)
+                  </strong>
+                  <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                    Ultra-low-latency bidirectional live audio + periodic camera vision via ephemeral server-brokered tokens.
+                  </p>
+                  <div className="tier-preset-pills" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className={`v3-pill mono ${
+                        isTier3Active && llmForm.provider === 'gemini' ? 'v3-pill--worker' : ''
+                      }`}
+                      style={{ cursor: 'pointer', fontSize: '0.64rem' }}
+                      onClick={() => applyTierPreset('tier3', 'gemini')}
+                    >
+                      gemini-3.8-live
+                    </button>
+                    <button
+                      type="button"
+                      className={`v3-pill mono ${
+                        isTier3Active && llmForm.provider === 'openai' ? 'v3-pill--worker' : ''
+                      }`}
+                      style={{ cursor: 'pointer', fontSize: '0.64rem' }}
+                      onClick={() => applyTierPreset('tier3', 'openai')}
+                    >
+                      gpt-realtime-2.1-mini
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* All 6 Institutional Provider Selection Cards */}
+            <section className="stack-sm" aria-label="Select AI Adjudicator and Vision Provider">
+              <div className="row-between">
+                <span className="form-label">
+                  Select Provider Engine ({llmProviders.length} Institutional &amp; BYOK Gateways)
+                </span>
+                <span className="text-xs text-muted">
+                  Includes custom OpenAI-compatible gateways (OpenRouter, Lunar.dev, LiteLLM, Groq).
+                </span>
+              </div>
+              <div className="llm-provider-grid" role="radiogroup" aria-label="VLM and LLM Providers">
+                {llmProviders.map((prov) => {
+                  const isSelected = llmForm.provider === prov.id;
+                  const displayName =
+                    prov.id === 'local_expert_engine'
+                      ? 'Local Expert Engine'
+                      : prov.id === 'gemini'
+                      ? 'Google Gemini'
+                      : prov.id === 'anthropic'
+                      ? 'Anthropic Claude'
+                      : prov.id === 'openai'
+                      ? 'OpenAI'
+                      : prov.id === 'ollama'
+                      ? 'Self-Hosted Ollama / vLLM'
+                      : prov.id === 'custom_openai'
+                      ? 'Custom Gateway (OpenRouter / LiteLLM)'
+                      : prov.label;
+                  return (
+                    <button
+                      key={prov.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      data-testid={`llm-provider-card-${prov.id}`}
+                      className={`llm-provider-card ${isSelected ? 'llm-provider-card--active' : ''}`}
+                      onClick={() => handleSelectLlmProvider(prov.id)}
+                    >
+                      <div className="row-between" style={{ width: '100%', gap: '6px' }}>
+                        <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                          {displayName}
+                        </strong>
+                        <div className="row" style={{ gap: '4px' }}>
+                          {prov.supportsRealtimeVoice && (
+                            <span className="badge badge--navy mono" style={{ fontSize: '0.6rem', padding: '1px 5px' }}>
+                              LIVE
+                            </span>
+                          )}
+                          <span
+                            className={`badge mono ${prov.supportsVision ? 'badge--gold' : 'badge--clear'}`}
+                            style={{ fontSize: '0.6rem', padding: '1px 5px' }}
+                          >
+                            {prov.supportsVision ? 'VLM' : 'OFFLINE'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mono text-xs" style={{ color: 'var(--accent-navy)', fontWeight: 600 }}>
+                        {prov.defaultModel}
+                      </div>
+                      <p className="text-xs text-muted" style={{ lineHeight: 1.45, textAlign: 'left' }}>
+                        {prov.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Main Provider Parameters, API Key & v9.0 Live Scene / Voice Form */}
+            <form className="surface-panel surface-panel--gold-top stack-md" onSubmit={handleSaveLlmConfig}>
+              <div className="row-between">
+                <div>
+                  <h3 style={{ fontSize: '1.15rem' }}>
+                    {activeLlmProviderSpec?.label || llmForm.provider}
+                  </h3>
+                  <p className="text-xs text-muted" style={{ marginTop: '2px' }}>
+                    Persisted server-side in SQLite (<span className="mono">settings.llm_config</span>). Plaintext API keys are never exposed to student browsers.
+                  </p>
+                </div>
+                <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={llmForm.enabled}
+                    disabled={llmForm.provider === 'local_expert_engine'}
+                    onChange={(e) => setLlmForm((prev) => ({ ...prev, enabled: e.target.checked }))}
+                  />
+                  <span>
+                    {llmForm.provider === 'local_expert_engine'
+                      ? 'Built-In Engine Always Active'
+                      : 'Enable External Provider (Vision + Adjudication)'}
+                  </span>
                 </label>
-                <input
-                  id="llm-model-input"
-                  className="input mono"
-                  value={llmForm.model}
-                  onChange={(e) => setLlmForm((prev) => ({ ...prev, model: e.target.value }))}
-                  placeholder={activeLlmProviderSpec?.defaultModel || 'gpt-4o-mini'}
-                />
-                {Array.isArray(activeLlmProviderSpec?.recommendedModels) &&
-                  activeLlmProviderSpec.recommendedModels.length > 0 && (
-                    <div className="row-wrap" style={{ gap: '5px', marginTop: '4px' }}>
-                      <span className="text-xs text-muted">Defaults:</span>
-                      {activeLlmProviderSpec.recommendedModels.map((m) => (
+              </div>
+
+              {llmSaveMsg && (
+                <div className="callout callout--clear text-sm" role="status">
+                  <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+                  <span>{llmSaveMsg}</span>
+                </div>
+              )}
+              {llmSaveErr && (
+                <div className="callout callout--danger text-sm" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                  <span>{llmSaveErr}</span>
+                </div>
+              )}
+
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="llm-model-input">
+                    Primary Model Identifier
+                  </label>
+                  <input
+                    id="llm-model-input"
+                    className="input mono"
+                    value={llmForm.model}
+                    onChange={(e) => setLlmForm((prev) => ({ ...prev, model: e.target.value }))}
+                    placeholder={activeLlmProviderSpec?.defaultModel || 'gemini-4-hydrogen'}
+                  />
+                  {Array.isArray(activeLlmProviderSpec?.recommendedModels) &&
+                    activeLlmProviderSpec.recommendedModels.length > 0 && (
+                      <div className="row-wrap" style={{ gap: '5px', marginTop: '4px' }}>
+                        <span className="text-xs text-muted">Recommended:</span>
+                        {activeLlmProviderSpec.recommendedModels.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`v3-pill mono ${llmForm.model === m ? 'v3-pill--worker' : ''}`}
+                            onClick={() => setLlmForm((prev) => ({ ...prev, model: m }))}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="llm-endpoint-input">
+                    Custom API Endpoint URL
+                  </label>
+                  <input
+                    id="llm-endpoint-input"
+                    className="input mono"
+                    value={llmForm.apiUrl}
+                    disabled={llmForm.provider === 'local_expert_engine'}
+                    onChange={(e) => setLlmForm((prev) => ({ ...prev, apiUrl: e.target.value }))}
+                    placeholder={
+                      activeLlmProviderSpec?.defaultApiUrl ||
+                      'Not required for Local Expert Engine'
+                    }
+                  />
+                  <span className="form-hint">
+                    {llmForm.provider === 'custom_openai'
+                      ? 'OpenRouter (https://openrouter.ai/api/v1), Lunar.dev, LiteLLM, or campus proxy.'
+                      : llmForm.provider === 'ollama'
+                      ? 'Point to campus Ollama (http://127.0.0.1:11434/v1) or self-hosted vLLM OpenAI-compatible gateway.'
+                      : llmForm.provider === 'local_expert_engine'
+                      ? 'Runs locally inside the VeritasProctor Node.js process with zero external network egress.'
+                      : `Default: ${activeLlmProviderSpec?.defaultApiUrl || 'Provider API base URL'}`}
+                  </span>
+                </div>
+              </div>
+
+              {/* Masked API Key Input + Clear Stored Key Option */}
+              <div className="surface-panel--linen stack-sm">
+                <div className="row-between">
+                  <label className="form-label" htmlFor="llm-apikey-input">
+                    <KeyRound size={12} style={{ verticalAlign: '-1px', marginRight: '5px' }} />
+                    Provider API Key {activeLlmProviderSpec?.requiresApiKey ? '(Required for Remote Calls)' : '(Optional)'}
+                  </label>
+                  {llmHasApiKey ? (
+                    <span className="badge badge--clear mono">
+                      STORED KEY: {llmApiKeyMasked || '••••••••'}
+                    </span>
+                  ) : (
+                    <span className="badge mono">
+                      {activeLlmProviderSpec?.requiresApiKey ? 'NO KEY STORED' : 'NO KEY REQUIRED'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid-2" style={{ alignItems: 'center' }}>
+                  <input
+                    id="llm-apikey-input"
+                    type="password"
+                    autoComplete="new-password"
+                    className="input mono"
+                    disabled={llmForm.provider === 'local_expert_engine' || llmClearApiKey}
+                    value={llmApiKeyInput}
+                    onChange={(e) => setLlmApiKeyInput(e.target.value)}
+                    placeholder={
+                      llmForm.provider === 'local_expert_engine'
+                        ? 'No API key needed for built-in Local Expert Engine'
+                        : llmHasApiKey
+                        ? 'Leave blank to preserve existing stored key, or enter replacement key...'
+                        : 'sk-... / AIza... / provider API key'
+                    }
+                  />
+
+                  <div className="row-wrap" style={{ gap: '12px' }}>
+                    {llmHasApiKey && (
+                      <label className="checkbox-row text-xs" style={{ color: 'var(--status-high)' }}>
+                        <input
+                          type="checkbox"
+                          checked={llmClearApiKey}
+                          onChange={(e) => {
+                            setLlmClearApiKey(e.target.checked);
+                            if (e.target.checked) setLlmApiKeyInput('');
+                          }}
+                        />
+                        <span>Clear stored API key on save</span>
+                      </label>
+                    )}
+                    <span className="text-xs text-muted">
+                      Write-only via REST, masked on read, never exposed to student exam clients.
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* VLM Evidence Keyframes Checkbox */}
+              <div className="llm-vlm-option">
+                <label className="checkbox-row" style={{ alignItems: 'flex-start' }}>
+                  <input
+                    type="checkbox"
+                    style={{ marginTop: '3px' }}
+                    checked={Boolean(llmForm.sendKeyframes)}
+                    disabled={!activeLlmProviderSpec?.supportsVision}
+                    onChange={(e) =>
+                      setLlmForm((prev) => ({ ...prev, sendKeyframes: e.target.checked }))
+                    }
+                  />
+                  <div>
+                    <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
+                      Attach Flagged Evidence Keyframes (VLM)
+                    </strong>
+                    <p className="text-xs text-muted" style={{ marginTop: '2px', lineHeight: 1.5 }}>
+                      When enabled on a vision-capable provider (Gemini 4 Hydrogen, Claude Haiku 4.5, GPT-4.1 Mini, Qwen 3.8 27B), attaches flagged JPEG keyframes so the VLM visually verifies workspace anomalies before issuing a faculty recommendation.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
+              {/* =================================================================
+                  v9.0 LIVE SCENE VISION MONITOR & REAL-TIME AI VOICE PROCTOR SUB-SECTION
+                 ================================================================= */}
+              <div className="v9-config-subsection stack-md">
+                <div className="row-between">
+                  <div>
+                    <div className="page-eyebrow" style={{ marginBottom: '2px' }}>
+                      v9.0 Continuous Vision Supervision &amp; Neural Speech Pipeline
+                    </div>
+                    <h4 style={{ fontSize: '1.02rem' }}>
+                      Live Scene Vision Monitor &amp; Real-Time AI Voice Proctor (v9.0)
+                    </h4>
+                  </div>
+                  <span className={`badge mono ${kokoroWeightsStaged ? 'badge--clear' : 'badge--navy'}`}>
+                    {kokoroWeightsStaged
+                      ? 'KOKORO-82M LOCAL ONNX STAGED'
+                      : 'KOKORO-READY SPEECH (CLI DOWNLOAD OPTIONAL)'}
+                  </span>
+                </div>
+
+                {/* Live Scene Vision Monitoring Controls */}
+                <div className="grid-2">
+                  <div className="surface-panel--linen stack-sm">
+                    <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(llmForm.liveSceneMonitoringEnabled)}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({
+                            ...prev,
+                            liveSceneMonitoringEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Enable Live Dual-Camera Scene Monitoring</span>
+                    </label>
+                    <p className="text-xs text-muted" style={{ lineHeight: 1.45 }}>
+                      Periodically evaluates primary webcam + companion phone frames with EU AI Act Art. 5 compliance (strictly objective physical workspace compliance; zero emotion scoring).
+                    </p>
+
+                    <div className="form-group" style={{ marginTop: '4px' }}>
+                      <label className="form-label" htmlFor="llm-live-scene-model">
+                        Fast Scene Vision Model (Optional Override)
+                      </label>
+                      <input
+                        id="llm-live-scene-model"
+                        className="input mono"
+                        value={llmForm.liveSceneModel}
+                        disabled={llmForm.provider === 'local_expert_engine'}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({ ...prev, liveSceneModel: e.target.value }))
+                        }
+                        placeholder={
+                          llmForm.provider === 'local_expert_engine'
+                            ? 'Uses local-edge-scene-v9'
+                            : `Leave blank to inherit primary model (${llmForm.model || activeLlmProviderSpec?.defaultModel})`
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="surface-panel--linen stack-sm">
+                    <div className="row-between">
+                      <label className="form-label" htmlFor="llm-scene-interval-range">
+                        Scene Sweep Interval (15–120s)
+                      </label>
+                      <span className="badge badge--navy mono">{llmForm.liveSceneIntervalSec}s</span>
+                    </div>
+                    <div className="row" style={{ gap: '10px' }}>
+                      <input
+                        id="llm-scene-interval-range"
+                        type="range"
+                        min={15}
+                        max={120}
+                        step={5}
+                        className="rubric-slider"
+                        style={{ flex: 1, width: 'auto' }}
+                        value={llmForm.liveSceneIntervalSec}
+                        disabled={!llmForm.liveSceneMonitoringEnabled}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({
+                            ...prev,
+                            liveSceneIntervalSec: Math.max(15, Math.min(120, Number(e.target.value) || 30)),
+                          }))
+                        }
+                      />
+                      <input
+                        type="number"
+                        min={15}
+                        max={120}
+                        className="input mono"
+                        style={{ width: '78px', textAlign: 'right' }}
+                        aria-label="Scene sweep interval seconds"
+                        value={llmForm.liveSceneIntervalSec}
+                        disabled={!llmForm.liveSceneMonitoringEnabled}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({
+                            ...prev,
+                            liveSceneIntervalSec: Math.max(15, Math.min(120, Number(e.target.value) || 30)),
+                          }))
+                        }
+                      />
+                    </div>
+                    <span className="text-xs text-muted">
+                      Non-overlapping background sweep cadence during active exams. Lower values increase responsiveness; 30s balances accuracy and cloud token cost.
+                    </span>
+                  </div>
+                </div>
+
+                {/* Live Voice Proctor Mode, Realtime Model & Kokoro Persona */}
+                <div className="grid-2">
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="llm-voice-mode-select">
+                      Voice Output / Realtime Mode
+                    </label>
+                    <select
+                      id="llm-voice-mode-select"
+                      className="select"
+                      value={llmForm.liveVoiceMode}
+                      onChange={(e) =>
+                        setLlmForm((prev) => ({ ...prev, liveVoiceMode: e.target.value }))
+                      }
+                    >
+                      {LIVE_VOICE_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="form-hint">
+                      Kokoro-82M ONNX runs locally in-browser at zero per-minute TTS cost with instant Web Speech fallback.
+                    </span>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="llm-tts-voice-select">
+                      Voice Persona (Kokoro-82M ONNX / TTS)
+                    </label>
+                    <select
+                      id="llm-tts-voice-select"
+                      className="select"
+                      value={llmForm.ttsVoice}
+                      onChange={(e) =>
+                        setLlmForm((prev) => ({ ...prev, ttsVoice: e.target.value }))
+                      }
+                    >
+                      {KOKORO_VOICES.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label} ({v.id})
+                        </option>
+                      ))}
+                    </select>
+                    <span className="form-hint">
+                      {kokoroWeightsStaged ? (
+                        <span style={{ color: 'var(--status-clear)', fontWeight: 600 }}>
+                          Local Kokoro-82M ONNX weights verified in client/public/models/kokoro/.
+                        </span>
+                      ) : (
+                        <>
+                          Optional self-hosted ONNX weights not yet downloaded — run{' '}
+                          <code className="mono">node scripts/download-kokoro-model.mjs</code> to stage Kokoro-82M locally.
+                        </>
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Realtime Voice Model Input (Gemini / OpenAI) */}
+                {showRealtimeModelField && (
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="llm-realtime-voice-model">
+                      <Radio size={12} style={{ verticalAlign: '-1px', marginRight: '5px' }} />
+                      Realtime Voice Model (Ephemeral Token Broker)
+                    </label>
+                    <input
+                      id="llm-realtime-voice-model"
+                      className="input mono"
+                      value={llmForm.realtimeVoiceModel}
+                      onChange={(e) =>
+                        setLlmForm((prev) => ({ ...prev, realtimeVoiceModel: e.target.value }))
+                      }
+                      placeholder={
+                        llmForm.provider === 'openai'
+                          ? 'gpt-realtime-2.1-mini'
+                          : 'gemini-3.8-live'
+                      }
+                    />
+                    <div className="row-wrap" style={{ gap: '6px', marginTop: '4px' }}>
+                      <span className="text-xs text-muted">Quick Select:</span>
+                      {['gemini-3.8-live', 'gpt-realtime-2.1-mini'].map((rtModel) => (
                         <button
-                          key={m}
+                          key={rtModel}
                           type="button"
-                          className={`v3-pill mono ${llmForm.model === m ? 'v3-pill--worker' : ''}`}
-                          onClick={() => setLlmForm((prev) => ({ ...prev, model: m }))}
+                          className={`v3-pill mono ${
+                            llmForm.realtimeVoiceModel === rtModel ? 'v3-pill--worker' : ''
+                          }`}
                           style={{ cursor: 'pointer' }}
+                          onClick={() =>
+                            setLlmForm((prev) => ({
+                              ...prev,
+                              realtimeVoiceModel: rtModel,
+                              ...(rtModel.startsWith('gemini')
+                                ? { provider: 'gemini', apiUrl: 'https://generativelanguage.googleapis.com/v1beta' }
+                                : { provider: 'openai', apiUrl: 'https://api.openai.com/v1' }),
+                            }))
+                          }
                         >
-                          {m}
+                          {rtModel}
                         </button>
                       ))}
                     </div>
-                  )}
-              </div>
-
-              <div className="form-group">
-                <label className="form-label" htmlFor="llm-endpoint-input">
-                  Custom API Endpoint URL
-                </label>
-                <input
-                  id="llm-endpoint-input"
-                  className="input mono"
-                  value={llmForm.apiUrl}
-                  disabled={llmForm.provider === 'local_expert_engine'}
-                  onChange={(e) => setLlmForm((prev) => ({ ...prev, apiUrl: e.target.value }))}
-                  placeholder={
-                    activeLlmProviderSpec?.defaultApiUrl ||
-                    'Not required for Local Expert Engine'
-                  }
-                />
-                <span className="form-hint">
-                  {llmForm.provider === 'openai'
-                    ? 'Supports OpenAI (https://api.openai.com/v1) or OpenRouter (https://openrouter.ai/api/v1).'
-                    : llmForm.provider === 'ollama'
-                    ? 'Point to campus Ollama (http://127.0.0.1:11434/v1) or self-hosted vLLM OpenAI-compatible gateway.'
-                    : llmForm.provider === 'local_expert_engine'
-                    ? 'Runs locally inside the VeritasProctor Node.js process with zero external network egress.'
-                    : `Default: ${activeLlmProviderSpec?.defaultApiUrl || 'Provider API base URL'}`}
-                </span>
-              </div>
-            </div>
-
-            {/* Masked API Key Input + Clear Stored Key Option */}
-            <div className="surface-panel--linen stack-sm">
-              <div className="row-between">
-                <label className="form-label" htmlFor="llm-apikey-input">
-                  <KeyRound size={12} style={{ verticalAlign: '-1px', marginRight: '5px' }} />
-                  Provider API Key {activeLlmProviderSpec?.requiresApiKey ? '(Required for Remote Calls)' : '(Optional)'}
-                </label>
-                {llmHasApiKey ? (
-                  <span className="badge badge--clear mono">
-                    STORED KEY: {llmApiKeyMasked || '••••••••'}
-                  </span>
-                ) : (
-                  <span className="badge mono">
-                    {activeLlmProviderSpec?.requiresApiKey ? 'NO KEY STORED' : 'NO KEY REQUIRED'}
-                  </span>
+                  </div>
                 )}
-              </div>
 
-              <div className="grid-2" style={{ alignItems: 'center' }}>
-                <input
-                  id="llm-apikey-input"
-                  type="password"
-                  autoComplete="new-password"
-                  className="input mono"
-                  disabled={llmForm.provider === 'local_expert_engine' || llmClearApiKey}
-                  value={llmApiKeyInput}
-                  onChange={(e) => setLlmApiKeyInput(e.target.value)}
-                  placeholder={
-                    llmForm.provider === 'local_expert_engine'
-                      ? 'No API key needed for built-in Local Expert Engine'
-                      : llmHasApiKey
-                      ? 'Leave blank to preserve existing stored key, or enter replacement key...'
-                      : 'sk-... / provider API key'
-                  }
-                />
-
-                <div className="row-wrap" style={{ gap: '12px' }}>
-                  {llmHasApiKey && (
-                    <label className="checkbox-row text-xs" style={{ color: 'var(--status-high)' }}>
+                {/* 3 Governance Toggles */}
+                <div className="retention-toggles-grid">
+                  <div className="retention-toggle-card">
+                    <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
                       <input
                         type="checkbox"
-                        checked={llmClearApiKey}
-                        onChange={(e) => {
-                          setLlmClearApiKey(e.target.checked);
-                          if (e.target.checked) setLlmApiKeyInput('');
-                        }}
+                        checked={Boolean(llmForm.liveVoiceEnabled)}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({ ...prev, liveVoiceEnabled: e.target.checked }))
+                        }
                       />
-                      <span>Clear stored API key on save</span>
+                      <span>Live Interactive AI Voice Proctor</span>
                     </label>
-                  )}
-                  <span className="text-xs text-muted">
-                    Encrypted-at-rest practice: key is write-only via REST and masked on read.
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* VLM Evidence Keyframes Checkbox */}
-            <div className="llm-vlm-option">
-              <label className="checkbox-row" style={{ alignItems: 'flex-start' }}>
-                <input
-                  type="checkbox"
-                  style={{ marginTop: '3px' }}
-                  checked={Boolean(llmForm.sendKeyframes)}
-                  disabled={!activeLlmProviderSpec?.supportsVision}
-                  onChange={(e) =>
-                    setLlmForm((prev) => ({ ...prev, sendKeyframes: e.target.checked }))
-                  }
-                />
-                <div>
-                  <strong className="text-sm" style={{ color: 'var(--ink-primary)' }}>
-                    Attach Flagged Evidence Keyframes (VLM)
-                  </strong>
-                  <p className="text-xs text-muted" style={{ marginTop: '2px', lineHeight: 1.5 }}>
-                    When enabled on a vision-capable provider (GPT-4o, Claude Sonnet, Gemini 2.5, Qwen3-VL), attaches up to 4 high/critical flagged JPEG incident keyframes so the VLM can visually verify suspected smartphones, second persons, or workspace anomalies before issuing a faculty recommendation. Continuous raw video is never uploaded.
-                  </p>
-                </div>
-              </label>
-            </div>
-
-            {/* Action Buttons */}
-            <div className="row-between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border-hairline)' }}>
-              <button
-                type="button"
-                className="btn btn--gold"
-                onClick={handleTestLlmConfig}
-                disabled={llmTesting}
-              >
-                <Zap size={15} />{' '}
-                {llmTesting
-                  ? 'Running Dry-Run Adjudication...'
-                  : 'Test Connection & Dry-Run Adjudication'}
-              </button>
-
-              <button type="submit" className="btn btn--primary" disabled={llmSaving}>
-                <Save size={15} />{' '}
-                {llmSaving ? 'Saving Settings...' : 'Save Adjudicator Settings'}
-              </button>
-            </div>
-
-            {/* Dry-Run & Connectivity Test Result */}
-            {llmTestResult && (
-              <div
-                className={`callout ${llmTestResult.ok ? 'callout--clear' : 'callout--warn'}`}
-                style={{ flexDirection: 'column', gap: '8px' }}
-                role="status"
-              >
-                <div className="row-between" style={{ width: '100%' }}>
-                  <div className="row" style={{ gap: '8px' }}>
-                    {llmTestResult.ok ? <ShieldCheck size={17} /> : <AlertTriangle size={17} />}
-                    <strong>
-                      {llmTestResult.ok
-                        ? 'Provider Connection & Dry-Run Adjudication Verified'
-                        : 'Provider Connection Check Did Not Succeed (Local Fallback Active)'}
-                    </strong>
+                    <p className="text-xs text-muted" style={{ marginTop: '4px', lineHeight: 1.45 }}>
+                      Shows the &ldquo;Ask AI Proctor&rdquo; drawer in the student exam room for voice &amp; text exam-rule help.
+                    </p>
                   </div>
-                  <div className="row-wrap" style={{ gap: '6px' }}>
-                    <span className={`badge mono ${llmTestResult.ok ? 'badge--clear' : 'badge--high'}`}>
-                      {llmTestResult.ok ? 'OK' : llmTestResult.error || 'FAILED'}
-                    </span>
-                    {llmTestResult.latencyMs != null && (
-                      <span className="badge badge--navy mono">{llmTestResult.latencyMs} ms</span>
-                    )}
-                    {llmTestResult.sampleVerdict && (
-                      <span className="badge badge--gold mono">
-                        VERDICT: {typeof llmTestResult.sampleVerdict === 'string'
-                          ? llmTestResult.sampleVerdict
-                          : llmTestResult.sampleVerdict.verdict || 'CLEAR'}
+
+                  <div className="retention-toggle-card">
+                    <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(llmForm.proactiveSpokenCoaching)}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({
+                            ...prev,
+                            proactiveSpokenCoaching: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Proactive Spoken Coaching</span>
+                    </label>
+                    <p className="text-xs text-muted" style={{ marginTop: '4px', lineHeight: 1.45 }}>
+                      Calmly announces camera framing or workspace reminders aloud (with 25s cooldown suppression).
+                    </p>
+                  </div>
+
+                  <div className="retention-toggle-card" style={{ gridColumn: '1 / -1' }}>
+                    <label className="checkbox-row text-sm" style={{ fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(llmForm.strictAntiHintGuard)}
+                        onChange={(e) =>
+                          setLlmForm((prev) => ({
+                            ...prev,
+                            strictAntiHintGuard: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>Strict Academic Integrity Anti-Hint Guard (Recommended)</span>
+                    </label>
+                    <p className="text-xs text-muted" style={{ marginTop: '4px', lineHeight: 1.45 }}>
+                      Deterministically blocks exam answers, MCQ letter requests, DCF/NPV/WACC/IRR/CAPM calculations, and essay drafting before calling any external LLM, while preserving platform, timing, spreadsheet syntax, and instructor escalation help.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Interactive Kokoro Voice Preview Bar */}
+                <div className="voice-preview-bar">
+                  <div className="row-wrap" style={{ gap: '10px', flex: 1 }}>
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      data-testid="preview-kokoro-voice-btn"
+                      onClick={handlePreviewKokoroVoice}
+                    >
+                      <Volume2 size={15} />
+                      <span>
+                        {voicePreviewState.speaking
+                          ? 'Speaking Preview...'
+                          : 'Preview Voice Greeting'}
                       </span>
-                    )}
+                    </button>
+                    <span className="text-xs text-muted">
+                      Active persona: <strong className="mono">{llmForm.ttsVoice}</strong>
+                      {voicePreviewState.engineUsed && (
+                        <>
+                          {' '}· Engine:{' '}
+                          <span className="badge badge--navy mono" style={{ fontSize: '0.64rem', padding: '1px 6px' }}>
+                            {voicePreviewState.engineUsed}
+                          </span>
+                        </>
+                      )}
+                    </span>
                   </div>
-                </div>
-
-                <p className="text-xs" style={{ lineHeight: 1.55 }}>
-                  {llmTestResult.message || llmTestResult.error}
-                </p>
-
-                <div className="row-wrap text-xs mono text-muted" style={{ gap: '14px' }}>
-                  <span>Provider: <strong>{llmTestResult.provider}</strong></span>
-                  <span>Model: <strong>{llmTestResult.model}</strong></span>
-                  {llmTestResult.sampleConfidence != null && (
-                    <span>Confidence: <strong>{Math.round(Number(llmTestResult.sampleConfidence) * 100)}%</strong></span>
-                  )}
-                  {llmTestResult.falsePositivesFiltered != null && (
-                    <span>FP Filtered: <strong>{llmTestResult.falsePositivesFiltered}</strong></span>
+                  {voicePreviewState.caption && (
+                    <div
+                      className="text-xs"
+                      style={{
+                        width: '100%',
+                        color: 'var(--ink-body)',
+                        background: 'var(--bg-surface)',
+                        padding: '7px 10px',
+                        borderRadius: 'var(--radius-xs)',
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                      role="status"
+                    >
+                      <strong>Spoken Caption:</strong> &ldquo;{voicePreviewState.caption}&rdquo;
+                    </div>
                   )}
                 </div>
               </div>
-            )}
-          </form>
-        </div>
-      )}
+
+              {/* Action Buttons */}
+              <div className="row-between" style={{ paddingTop: '6px', borderTop: '1px solid var(--border-hairline)' }}>
+                <button
+                  type="button"
+                  className="btn btn--gold"
+                  onClick={handleTestLlmConfig}
+                  disabled={llmTesting}
+                >
+                  <Zap size={15} />{' '}
+                  {llmTesting
+                    ? 'Running Dry-Run Adjudication...'
+                    : 'Test Connection & Dry-Run Adjudication'}
+                </button>
+
+                <button type="submit" className="btn btn--primary" disabled={llmSaving}>
+                  <Save size={15} />{' '}
+                  {llmSaving ? 'Saving Configuration...' : 'Save VLM / LLM Configuration'}
+                </button>
+              </div>
+
+              {/* Dry-Run & Connectivity Test Result */}
+              {llmTestResult && (
+                <div
+                  className={`callout ${llmTestResult.ok ? 'callout--clear' : 'callout--warn'}`}
+                  style={{ flexDirection: 'column', gap: '8px' }}
+                  role="status"
+                >
+                  <div className="row-between" style={{ width: '100%' }}>
+                    <div className="row" style={{ gap: '8px' }}>
+                      {llmTestResult.ok ? <ShieldCheck size={17} /> : <AlertTriangle size={17} />}
+                      <strong>
+                        {llmTestResult.ok
+                          ? 'Provider Connection & Dry-Run Adjudication Verified'
+                          : 'Provider Connection Check Did Not Succeed (Local Fallback Active)'}
+                      </strong>
+                    </div>
+                    <div className="row-wrap" style={{ gap: '6px' }}>
+                      <span className={`badge mono ${llmTestResult.ok ? 'badge--clear' : 'badge--high'}`}>
+                        {llmTestResult.ok ? 'OK' : llmTestResult.error || 'FAILED'}
+                      </span>
+                      {llmTestResult.latencyMs != null && (
+                        <span className="badge badge--navy mono">{llmTestResult.latencyMs} ms</span>
+                      )}
+                      {llmTestResult.sampleVerdict && (
+                        <span className="badge badge--gold mono">
+                          VERDICT: {typeof llmTestResult.sampleVerdict === 'string'
+                            ? llmTestResult.sampleVerdict
+                            : llmTestResult.sampleVerdict.verdict || 'CLEAR'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-xs" style={{ lineHeight: 1.55 }}>
+                    {llmTestResult.message || llmTestResult.error}
+                  </p>
+
+                  <div className="row-wrap text-xs mono text-muted" style={{ gap: '14px' }}>
+                    <span>Provider: <strong>{llmTestResult.provider}</strong></span>
+                    <span>Model: <strong>{llmTestResult.model}</strong></span>
+                    {llmTestResult.sampleConfidence != null && (
+                      <span>Confidence: <strong>{Math.round(Number(llmTestResult.sampleConfidence) * 100)}%</strong></span>
+                    )}
+                    {llmTestResult.falsePositivesFiltered != null && (
+                      <span>FP Filtered: <strong>{llmTestResult.falsePositivesFiltered}</strong></span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </form>
+          </div>
+        );
+      })()}
 
       {/* =====================================================================
           TAB 2 (v2.0): LOCAL EDGE AI MODEL REGISTRY & LICENSE AUDIT

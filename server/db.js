@@ -191,6 +191,31 @@ function hydrateGradebookAdjustment(row) {
   };
 }
 
+function hydrateAiProctorLog(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    logType: row.log_type,
+    provider: row.provider || 'local_expert_engine',
+    model: row.model || 'local-edge-scene-v9',
+    mode: row.mode || 'local_edge',
+    triggerReason: row.trigger_reason || 'scheduled',
+    inputSummary: row.input_summary || '',
+    outputText: row.output_text || '',
+    structured: safeJsonParse(row.structured_json, {}),
+    riskDelta: Number(row.risk_delta ?? 0),
+    anomalyDetected: Boolean(row.anomaly_detected),
+    spokenGuidance: row.spoken_guidance || null,
+    escalateToInstructor: Boolean(row.escalate_to_instructor),
+    academicHintBlocked: Boolean(row.academic_hint_blocked),
+    latencyMs: Number(row.latency_ms ?? 0),
+    dualCameraUsed: Boolean(row.dual_camera_used),
+    snapshotData: row.snapshot_data || null,
+    createdAt: row.created_at,
+  };
+}
+
 function computeGenesisHash(sessionId) {
   return sha256Hex(`GENESIS:${sessionId}`);
 }
@@ -425,6 +450,28 @@ function createSchema(db) {
       applied_by TEXT NOT NULL DEFAULT 'Faculty',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS ai_proctor_logs (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      log_type TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'local_expert_engine',
+      model TEXT NOT NULL DEFAULT 'local-edge-scene-v9',
+      mode TEXT NOT NULL DEFAULT 'local_edge',
+      trigger_reason TEXT NOT NULL DEFAULT 'scheduled',
+      input_summary TEXT NOT NULL DEFAULT '',
+      output_text TEXT NOT NULL DEFAULT '',
+      structured_json TEXT NOT NULL DEFAULT '{}',
+      risk_delta REAL NOT NULL DEFAULT 0,
+      anomaly_detected INTEGER NOT NULL DEFAULT 0,
+      spoken_guidance TEXT,
+      escalate_to_instructor INTEGER NOT NULL DEFAULT 0,
+      academic_hint_blocked INTEGER NOT NULL DEFAULT 0,
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      dual_camera_used INTEGER NOT NULL DEFAULT 0,
+      snapshot_data TEXT,
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent v3.0 / v4.0 / v5.0 / v7.0 column migrations for pre-existing veritas.db instances
@@ -462,6 +509,8 @@ function createSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_exam_id ON gradebook_adjustments(exam_id);
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_session_id ON gradebook_adjustments(session_id);
     CREATE INDEX IF NOT EXISTS idx_gradebook_adj_type ON gradebook_adjustments(adjustment_type);
+    CREATE INDEX IF NOT EXISTS idx_ai_proctor_logs_session_created ON ai_proctor_logs(session_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_proctor_logs_session_type ON ai_proctor_logs(session_id, log_type);
   `);
 
   backfillAuditChains(db);
@@ -2035,6 +2084,163 @@ export function setSetting(key, value) {
      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
   ).run(String(key), serialized, nowIso);
   return getSetting(key, null);
+}
+
+/* ==================== v9.0 LIVE AI PROCTOR & VOICE AUDIT LOGS ==================== */
+
+export function createAiProctorLog(entry = {}) {
+  const db = getDb();
+  const id = entry.id || generateId('aip');
+  const sessionId = entry.sessionId ?? entry.session_id;
+  if (!sessionId) {
+    throw new Error('sessionId is required to create an ai_proctor_logs entry.');
+  }
+
+  const logType = String(entry.logType ?? entry.log_type ?? 'scene_analysis').trim();
+  const provider = String(entry.provider || 'local_expert_engine').trim();
+  const model = String(entry.model || 'local-edge-scene-v9').trim();
+  const mode = String(entry.mode || 'local_edge').trim();
+  const triggerReason = String(
+    entry.triggerReason ?? entry.trigger_reason ?? 'scheduled'
+  ).trim();
+  const inputSummary = String(entry.inputSummary ?? entry.input_summary ?? '');
+  const outputText = String(entry.outputText ?? entry.output_text ?? '');
+
+  const rawStructured = entry.structured ?? entry.structuredJson ?? entry.structured_json ?? {};
+  const structuredSerialized =
+    typeof rawStructured === 'string'
+      ? rawStructured
+      : JSON.stringify(rawStructured && typeof rawStructured === 'object' ? rawStructured : {});
+
+  const rawRiskDelta = Number(entry.riskDelta ?? entry.risk_delta ?? 0);
+  const riskDelta = Number.isFinite(rawRiskDelta) ? rawRiskDelta : 0;
+  const anomalyDetected = entry.anomalyDetected ?? entry.anomaly_detected ? 1 : 0;
+  const spokenGuidanceRaw = entry.spokenGuidance ?? entry.spoken_guidance ?? null;
+  const spokenGuidance =
+    spokenGuidanceRaw !== null && spokenGuidanceRaw !== undefined && String(spokenGuidanceRaw).trim()
+      ? String(spokenGuidanceRaw).trim()
+      : null;
+  const escalateToInstructor =
+    entry.escalateToInstructor ?? entry.escalate_to_instructor ? 1 : 0;
+  const academicHintBlocked =
+    entry.academicHintBlocked ?? entry.academic_hint_blocked ? 1 : 0;
+  const rawLatency = Number(entry.latencyMs ?? entry.latency_ms ?? 0);
+  const latencyMs = Number.isFinite(rawLatency) ? Math.max(0, Math.round(rawLatency)) : 0;
+  const dualCameraUsed = entry.dualCameraUsed ?? entry.dual_camera_used ? 1 : 0;
+  const snapshotData = entry.snapshotData ?? entry.snapshot_data ?? null;
+  const createdAt = entry.createdAt ?? entry.created_at ?? new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO ai_proctor_logs (
+      id, session_id, log_type, provider, model, mode, trigger_reason,
+      input_summary, output_text, structured_json, risk_delta, anomaly_detected,
+      spoken_guidance, escalate_to_instructor, academic_hint_blocked,
+      latency_ms, dual_camera_used, snapshot_data, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    sessionId,
+    logType,
+    provider,
+    model,
+    mode,
+    triggerReason,
+    inputSummary,
+    outputText,
+    structuredSerialized,
+    riskDelta,
+    anomalyDetected,
+    spokenGuidance,
+    escalateToInstructor,
+    academicHintBlocked,
+    latencyMs,
+    dualCameraUsed,
+    snapshotData,
+    createdAt
+  );
+
+  return hydrateAiProctorLog(
+    db.prepare('SELECT * FROM ai_proctor_logs WHERE id = ?').get(id)
+  );
+}
+
+export function getAiProctorLogsBySession(
+  sessionId,
+  { limit = 50, logType = null } = {}
+) {
+  if (!sessionId) return [];
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 50));
+  const normLogType =
+    typeof logType === 'string' && logType.trim() ? logType.trim() : null;
+
+  const rows = normLogType
+    ? db
+        .prepare(
+          `SELECT * FROM ai_proctor_logs
+           WHERE session_id = ? AND log_type = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`
+        )
+        .all(sessionId, normLogType, safeLimit)
+    : db
+        .prepare(
+          `SELECT * FROM ai_proctor_logs
+           WHERE session_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`
+        )
+        .all(sessionId, safeLimit);
+
+  return rows.map(hydrateAiProctorLog);
+}
+
+export function getAiProctorSummaryBySession(sessionId) {
+  if (!sessionId) {
+    return {
+      totalLogs: 0,
+      sceneSweeps: 0,
+      anomaliesDetected: 0,
+      voiceTurns: 0,
+      spokenCoachings: 0,
+      hintsBlocked: 0,
+      escalations: 0,
+      avgLatencyMs: 0,
+      lastSceneAt: null,
+    };
+  }
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS total_logs,
+        SUM(CASE WHEN log_type = 'scene_analysis' THEN 1 ELSE 0 END) AS scene_sweeps,
+        SUM(CASE WHEN anomaly_detected = 1 THEN 1 ELSE 0 END) AS anomalies_detected,
+        SUM(CASE WHEN log_type = 'voice_turn' THEN 1 ELSE 0 END) AS voice_turns,
+        SUM(CASE WHEN log_type IN ('spoken_coaching', 'proctor_speak') THEN 1 ELSE 0 END) AS spoken_coachings,
+        SUM(CASE WHEN academic_hint_blocked = 1 THEN 1 ELSE 0 END) AS hints_blocked,
+        SUM(CASE WHEN escalate_to_instructor = 1 THEN 1 ELSE 0 END) AS escalations,
+        AVG(latency_ms) AS avg_latency_ms,
+        MAX(CASE WHEN log_type = 'scene_analysis' THEN created_at END) AS last_scene_at
+       FROM ai_proctor_logs
+       WHERE session_id = ?`
+    )
+    .get(sessionId);
+
+  return {
+    totalLogs: Number(row?.total_logs || 0),
+    sceneSweeps: Number(row?.scene_sweeps || 0),
+    anomaliesDetected: Number(row?.anomalies_detected || 0),
+    voiceTurns: Number(row?.voice_turns || 0),
+    spokenCoachings: Number(row?.spoken_coachings || 0),
+    hintsBlocked: Number(row?.hints_blocked || 0),
+    escalations: Number(row?.escalations || 0),
+    avgLatencyMs:
+      row?.avg_latency_ms !== null && row?.avg_latency_ms !== undefined
+        ? Math.round(Number(row.avg_latency_ms))
+        : 0,
+    lastSceneAt: row?.last_scene_at || null,
+  };
 }
 
 /* ==================== MULTI-FORMAT SPREADSHEET & RUBRIC GRADING ==================== */

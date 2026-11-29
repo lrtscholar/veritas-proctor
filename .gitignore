@@ -8,3 +8,4 @@ server/data/recordings/
 .env
 .DS_Store
 *.log
+client/public/models/kokoro/
